@@ -38,7 +38,7 @@ function Option(text, value) { this.text = text; this.value = value; }
 const document = { createElement: (t) => el(t), activeElement: null }, window = { innerWidth: 1400 };
 /*IND*/
 const TK_MULTI = false, ids = {}, $ = (q) => (ids[q] ||= el()), calls = [], local = { get: (k, d) => d, set() {} };
-const VWAPS = [], instKeys = () => [];   // no study lines for Input series here
+const vwKeys = () => [], instKeys = () => [];   // no study lines (VWAPs, HTF EMAs) for Input series here
 const START = { paste: { ES: 'ES 2026-10-26, 6850, 6870.25', NQ: 'NQ 2026-10-26, 25100, 25210.5' },
   ifthen: { ES: 'BULL|6850|6870|ES above', NQ: 'BEAR|25000|25100|NQ below' } };
 let server;
@@ -114,7 +114,7 @@ console.log(JSON.stringify(out));
 IND_PARTS = ["INST_RE", "baseOf", "instNo", "setStudy", "LVL_TEXT", "IND_NOTES", "same", "amtShared", "amtBySymbol", "pickSet", "amtOwn", "amtStart", "amtPatch",
              "indReady", "indDefaults", "instFreeze", "indSym", "llShared", "IF_INPUT", "IF_BAR_INPUTS", "ifInputName", "ifNum",
              "ifStudyLines", "ifInputChoices",
-             "indSymbolSaved", "indPutSymbol", "loadPlanLevels", "savePlanLevels", "ifFetched", "replayUntil", "ifRequest", "indAdapter"]
+             "indSymbolSaved", "indPutSymbol", "loadPlanLevels", "savePlanLevels", "ifThenOf", "ifBlock", "ifTake", "ifFetched", "replayUntil", "ifRequest", "indAdapter"]
 
 
 def test_the_indicators_dialog_saves_a_symbols_own_settings_only_to_it_and_only_when_edited():
@@ -181,7 +181,7 @@ def test_the_plan_tabs_if_then_box_shows_the_new_symbols_block_after_a_switch():
     empties on the switch and takes NQ's block when it comes; another timeframe on the same symbol keeps the edit."""
     from test_hunt_web_chart import app_lines
     js = PLAN_IF_JS.replace("/*PLAN*/", app_lines("$('#pl-if').oninput = markDirty;", "};"))
-    out = run_app(["markDirty", "fillBox", "renderPlanIf", "ifFetched", "replayUntil", "ifRequest", "subscribe"], js)
+    out = run_app(["markDirty", "fillBox", "ifThenOf", "ifBlock", "ifTake", "renderPlanIf", "ifFetched", "replayUntil", "ifRequest", "subscribe"], js)
     assert out["asking"] == {"box": "", "dirty": False, "msg": ""}   # Save meanwhile: nothing of ES's to write
     assert out["after"] == {"box": "BEAR|25000|25100|NQ below", "dirty": False, "msg": "1 bands, saved then "}
     assert out["saved"] == {"puts": ["/api/ifthen/NQ BEAR|25000|25100|NQ below"], "nq": "BEAR|25000|25100|NQ below"}
@@ -226,8 +226,10 @@ def test_a_layouts_new_indicator_alert_computes_on_the_active_charts_hours():
     """On a layout the Alerts tab is the page around the charts, whose RTH setting was chart 1's when the page loaded:
     a new indicator alert computed on all hours for an RTH chart (or the reverse). The active chart now says its RTH
     setting with the rest of its state, also right after its RTH button changes it."""
+    from test_hunt_web_chart import app_part
     from test_hunt_web_ui import app_js
-    out = run_pages(app_js("function cellPost(", "function hostActive(", "function indDlgBody(", "function setRth("), RTH_JS)
+    out = run_pages(app_js("function cellPost(", "function hostActive(", "function indDlgSetting(", "function indDlgBody(", "function setRth(")
+                    + "\n" + app_part("IND_CHANNEL"), RTH_JS)
     assert out == {"clicked": True, "own": True, "toggled": False, "ownToggled": False}
 
 
@@ -360,58 +362,35 @@ def test_the_tape_and_the_bubbles_keep_the_prints_heard_while_their_history_load
     assert out["big"] == [30, 40, 60, 26]
 
 
-# ---- the Journal tab and the fills on the chart show the newest request's answer -------------------------------------
+# ---- the fills on the chart show the newest request's answer ----------------------------------------------------------
 
-JOURNAL_JS = """
-function el() {
-  return { children: [], value: '', checked: false, textContent: '', className: '', title: '', style: {},
-    classList: { contains: (k) => k === 'on' },   // the Journal tab open
-    set innerHTML(v) { this.children = [el(), el()]; }, get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-    append(...k) { this.children.push(...k); }, replaceChildren(...k) { this.children = k; }, querySelectorAll: () => [] };
-}
-const els = {}, pending = [];
-const c = { console, Date, Math, Number, Object, $: (s) => (els[s] ||= el()), document: { createElement: () => el() },
-  S: { symbol: 'ES', instruments: { ES: { decimals: 2 } }, st: { fills: true }, bars: [{ t: 1 }], fills: [], fillTrades: [] },
-  TK_MULTI: false, accts: '', local: { get: (k, d) => d }, fillAcct: () => c.accts,
-  fillAccounts() {}, drawJournalDays() {}, journalShow() {}, fillPrim: { update() {} },
-  money: (v) => `$${v}`, css: () => '', ax: { md: { format: String } },
-  api: (m, url) => new Promise((r) => pending.push({ url, r })) };
+FILLS_JS = """
+const pending = [];
+const c = { console, Date, Math, Number, Object, TK_MULTI: false, S: { symbol: 'ES', st: { fills: true }, bars: [{ t: 1 }], fills: [], fillTrades: [] }, accts: '',
+  local: { get: (k, d) => d }, fillAcct: () => c.accts, fillAccounts() {}, fillPrim: { update() {} }, api: (m, url) => new Promise((r) => pending.push({ url, r })) };
 vm.createContext(c);
-vm.runInContext(`${APP}\\nthis.journalLoad = journalLoad; this.fillsFetch = fillsFetch;`, c);
-const trade = (n, net, account = 'Sim101') => ({ symbol: 'ES', side: 'long', qty: 1, contract: 'ES 12-26', net, entry_ts: n, exit_ts: n + 1,
-  entry: 1, exit: 2, points: 1, mae: 0, mfe: 1, account, fills: 2, commission: 1 });
-const answer = (trades) => ({ accounts: ['Sim101', 'Live'], fills: trades.map((t) => ({ account: t.account })), trades,
-  stats: { net: trades.reduce((a, t) => a + t.net, 0), trades: trades.length, win_rate: null, profit_factor: null, days: [] } });
+vm.runInContext(`${APP}\\nthis.fillsFetch = fillsFetch;`, c);
+const trade = (n, account = 'Sim101') => ({ symbol: 'ES', account, entry_ts: n, exit_ts: n + 1 });
+const answer = (trades) => ({ accounts: ['Sim101', 'Live'], fills: trades.map((t) => ({ account: t.account })), trades });
 const out = {};
-c.$('#jr-range').value = '90';
-const a = c.journalLoad();   // 90 days: slow on the server (MAE and MFE for every trade)
-c.$('#jr-range').value = '1';   // Today picked meanwhile
-const b = c.journalLoad();
-pending[1].r(answer([trade(5, 50)]));   // Today's answer first
-await b;
-pending[0].r(answer([trade(1, -300), trade(2, -200), trade(3, 100), trade(5, 50)]));   // then the 90 days'
-await a;
-out.journal = { net: els['#jr-stats'].children[0].lastChild.textContent, rows: els['#jr-list'].children.length };
-pending.length = 0;
 const f1 = c.fillsFetch();   // the chart's fills, all accounts
 c.accts = 'Live';   // the account picker: Live only
 c.fillsFetch();   // asked once the one under way is in
 out.asked = pending.length;
-pending[0].r(answer([trade(1, -300), trade(5, 50, 'Live')])); pending[1].r(answer([trade(1, -300), trade(5, 50, 'Live')]));
+pending[0].r(answer([trade(1), trade(5, 'Live')])); pending[1].r(answer([trade(1), trade(5, 'Live')]));
 await f1;
-pending[2].r(answer([trade(5, 50, 'Live')])); pending[3].r(answer([trade(5, 50, 'Live')]));   // then Live's
+pending[2].r(answer([trade(5, 'Live')])); pending[3].r(answer([trade(5, 'Live')]));   // then Live's
 await new Promise((r) => setImmediate(r));
 out.fills = { fills: c.S.fills.map((x) => x.account), trades: c.S.fillTrades.map((t) => t.account) };
 console.log(JSON.stringify(out));
 """
 
 
-def test_the_journal_and_the_fills_show_the_newest_requests_answer():
-    """Today picked while the 90 days' journal was still being worked out: Today's answer came first, then the 90
-    days' landed over it and showed under 'Today'. The same for the account picker of the fills on the chart. An
-    older request's answer is now left alone (the chart's fills ask one at a time: the newest pick once it is in)."""
+def test_the_fills_show_the_newest_requests_answer():
+    """Another account picked for the fills on the chart while the first ask was still out: its older answer landed over the
+    newer one. An older request's answer is now left alone (the chart's fills ask one at a time: the newest pick once it is
+    in). The Journal tab's own, 90 days and then Today, is in test_journal_web.py (web/journal.js)."""
     from test_hunt_web_ui import app_js
-    out = run_pages(app_js("let fillTimer", "function fillsFrom", "async function fillsFetch", "const journalOpen"),
-                    f"(async () => {{ {JOURNAL_JS} }})().catch((e) => {{ console.error(e); process.exit(1); }});")
-    assert out["journal"] == {"net": "$50", "rows": 1}
+    out = run_pages(app_js("const fillSyms", "function fillsFrom", "async function fillsFetch"),
+                    f"(async () => {{ {FILLS_JS} }})().catch((e) => {{ console.error(e); process.exit(1); }});")
     assert out["fills"] == {"fills": ["Live"], "trades": ["Live"]} and out["asked"] == 2

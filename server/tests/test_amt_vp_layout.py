@@ -12,6 +12,7 @@ const els = {
 const $ = (q) => els[q];
 let W = 1100;
 const chart = { priceScale: () => ({ width: () => 0 }), timeScale: () => ({ width: () => W }), paneSize: () => ({ height: 700 }) };
+const pp = () => 0, ppTop = () => 0, ppSize = () => chart.paneSize(0);   // (the price pane at the top)
 const legendBox = () => ({ right: 300, bottom: 40 }), measureLegend = legendBox, getComputedStyle = () => ({ fontFamily: 'x' });
 const S = { amt: { style: { tbl_pos: 'Top Right' } } };
 /*APP*/

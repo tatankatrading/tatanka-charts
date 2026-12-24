@@ -202,7 +202,7 @@ def test_a_journal_trade_picked_on_a_phones_journal_page_is_shown_when_the_chart
     after it. A trade picked for one symbol is not looked for on another one picked since."""
     from test_hunt13_layout import studies_part
     parts = ["BAR_CAP", "olderReset", "applyHistory", "viewLoad", "latestRange", "viewApply", "viewSnap", "viewTimer", "viewSave",
-             "journalShow", "goToTime"]
+             "fillSyms", "tradeChart", "journalShow", "goToTime"]
     src = (studies_part("barIndexTo") + "\n" + "\n".join(app_part(p) for p in parts) + "\n"
            + _statement("chart.timeScale().subscribeSizeChange("))
     out = _node(JOURNAL_HOLD_JS.replace("/*APP*/", src))
@@ -350,7 +350,7 @@ def test_an_iphone_turned_sideways_starts_with_the_amt_table_folded():
     """An iPhone 13 turned (844 x 390) gets the computer's layout, so the table, folded only under 760 px, opened with
     its 8 rows over two thirds of a 278 px high chart, the AMT notice written over its last row (CHARTS.md: on a phone
     the table starts folded). A phone by its screen starts folded either way up, to its title as upright; a computer
-    as before, and a table the owner opened stays open."""
+    as before, and a table opened by hand stays open."""
     out = run_app(["renderAmtDash"], DASH_JS)
     assert out == {"phoneUpright": [True, 0], "phoneTurned": [True, 0], "pc": [False, 8], "pcNarrowWindow": [True, 0],
                    "phoneTurnedOpened": [False, 8]}

@@ -139,8 +139,8 @@ def test_the_indicators_dialog_with_one_taken_off_and_presets_by_kind():
 @needs_node
 def test_a_tab_switch_with_other_instances_still_asks_again_for_what_changed():
     out = run_app(HELPERS + ["indSnap", "applyStudyState", "instFollow"], """
-const indDlg = { open() {} }, studiesChanged = () => {}, indClean = (c) => c, IND_MAX = 10, indsChanged = () => {};
-const setLayers = () => {}, renderStudiesMenu = () => {}, legend = () => {}, instRemove = () => {};
+const indDlg = { open() {} }, studiesChanged = () => {}, indClean = (c) => c, IND_MAX = 10, indsChanged = () => {}, indsFrom = (a) => a.map(indClean);
+const setLayers = () => {}, renderStudiesMenu = () => {}, legend = () => {}, instRemove = () => {}, avFollow = () => {}, vwFollow = () => {}, orFollow = () => {};
 let tab = { tpo: { Period: 30 } };
 const indSets = () => { S.tpoSet = tab.tpo; }, instDrop = (k) => { delete S.st[k]; indSets(); };
 const got = [], indApply = (was) => got.push(was.tpo);
@@ -158,6 +158,7 @@ def test_the_layout_page_takes_the_active_charts_instances_and_ninjatraders_set_
     out = run_app(HELPERS + ["hostActive"], """
 const sets = [], indSets = () => sets.push(Object.keys(S.st).filter((k) => INST_RE.test(k)).join()), renderStudiesMenu = () => {};
 const indDlg = { refresh() {} }, layersClean = (a) => a, chartSym = () => false, IND_MAX = 10, indClean = (c) => c, SPEC_RE = /x/;
+const VW_RE = /^vw_([2-9])$/, vwSetClean = (o) => o, OR_RE = /^orng_([2-4])$/, orSetClean = (o) => o;
 /*APP*/
 var S = { st: { pvp: true, pvp_2: true, pvp_3: true }, indCfg: [], layers: [] };
 hostActive({ st: { pvp: true, hema: true } });   // chart 2: none

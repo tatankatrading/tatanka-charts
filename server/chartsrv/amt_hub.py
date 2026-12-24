@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import amt, sessions, workers
@@ -22,6 +22,15 @@ from .models import Bar, Tick
 from .store import connect, iter_bars_1m
 
 log = logging.getLogger(__name__)
+
+
+def _network(e: BaseException) -> bool:
+    """A source not answering (Yahoo down, the network): logged as a line, not a traceback, every time it is tried."""
+    import httpx
+    from .feeds.fred import SourceDown
+    return isinstance(e, (SourceDown, httpx.HTTPError))
+
+
 HISTORY_DAYS = 90            # the Toolkit's recommended 90 days loaded...
 YEARLY_DAYS = 400            # ...and 400 for the Yearly profile (NinjaTrader's guide: Days to load)
 ALERT_MINUTES = 5            # the runner that alerts, per symbol
@@ -36,6 +45,23 @@ PD_NT_DAYS = 7               # sessions this recent come from NinjaTrader's tick
 PD_NT_WAIT_S = 300           # ...waited for this long each
 LIVE_BAR_AGE_MS = 5 * 60_000  # notices from older bars (buffered data catching up) never alert
 REPLAY_PER_PAGE = 8          # replaying charts' runners one page (connection) holds: the oldest goes past this
+# Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: the yearly open (yrOpen). The open of each year's first
+# session, looked up once per symbol and year and kept (AmtHub.year_kept): the year's first stored 1-minute bar, else the
+# daily bar a 1D chart shows for that day before its stored minutes (Market._older_days, Yahoo's front month), both at
+# the prices traded then, as the 1D chart draws them (stored bars are not adjusted for rolls).
+YEAR_OPEN_FIRST_MS = 15 * 60_000   # the year's first stored minute is its open when it is this near the session's open
+YEAR_OPEN_RETRY_S = 600            # a year whose open wasn't found is looked for again after this long
+YEAR_OPEN_DAILY_WAIT_S = 10.0      # the daily bars waited for at most this long (in the background: no load waits)
+YEAR_LOOKING = "looking it up"     # the status while its daily bar is looked up
+# Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: Fill From Daily Bars When Minutes Are Short (daily_fill,
+# amt_daily.py). Each symbol's daily bars a 1D chart shows (its stored days, and Yahoo's front month before them), looked
+# up in the background when a Toolkit that loaded without them wants them for a line or the Daily ATR, and kept; the
+# Toolkits they give something to load again with them (as after a prior-day job), the others take them as they run.
+DAILY_WAIT_S = 10.0          # Yahoo's daily bars waited for at most this long (in the background: no load waits)
+DAILY_RETRY_S = 600          # none found (or none before the stored minutes): looked for again after this long...
+DAILY_REFRESH_S = 6 * 3600   # ...and found ones, while a Toolkit still wants them (a newer day to check Yahoo against)
+DAILY_LOOKING = "looking up the daily bars"
+YAHOO_DAYS_KEPT_S = 60.0     # a read of the daily bars before the stored minutes, shared by those asking this soon after
 # Every setting as NinjaTrader's property grid shows it, with the checks of its ValidateSettings (tools/gen_amt_schema.py).
 SCHEMA = json.loads(Path(__file__).with_name("amt_schema.json").read_text(encoding="utf-8"))
 # NinjaTrader properties that live outside the engine's Settings: where the daily levels come from (daily_levels.py)
@@ -65,8 +91,36 @@ _EXTRA = [
                     "period's stored trades as the chart loads, then each trade live. Monthly and Yearly profiles, older "
                     "periods and any minute whose trades are missing use 1-minute bars. Off: 1-minute bars only (before v1.2.2)."},
 ]
+# Tatanka Charts additions beyond the NinjaTrader v1.2.4 source: Fill From Daily Bars When Minutes Are Short in group 1,
+# and the yearly open's settings, beside the weekly open's in group 8 (each after the weekly open's setting of the same
+# order; its show and alert switches say what it is). amt_schema.json is generated from the C# source and checked against
+# it (tools/gen_amt_schema.py), so they are written out here, as _EXTRA's are.
+_ADDITION = "Tatanka Charts addition, not in the NinjaTrader Toolkit. "
+_TATANKA = [
+    # Fill From Daily Bars When Minutes Are Short (amt_daily.py): after Show Price-Axis Tags, before NinjaTrader's last two
+    {"name": "daily_fill", "group": "1. Global Settings", "order": 6, "label": "Fill From Daily Bars When Minutes Are Short",
+     "type": "bool",
+     "description": _ADDITION + "Where the stored 1-minute bars don't cover the prior week or month, pwHigh, pwLow, pmHigh "
+                    "and pmLow come from the daily bars a 1D chart shows (the stored days, Yahoo's front month before them), "
+                    "and with fewer days of minutes than the Daily ATR Period the ATR is seeded with the daily bars before "
+                    "them. Never across a contract roll: such a line is left off, and the status says why. pmPOC, pmVAH and "
+                    "pmVAL stay minutes only. Off: only the stored minutes, as NinjaTrader v1.2.4."},
+    {"name": "yr_showOpen", "group": "8. Daily & Weekly Open", "order": 121, "label": "Show Yearly Open", "type": "bool",
+     "description": _ADDITION + "The open of the year's first trade date (its Globex open the evening before; Jan 1 a holiday: "
+                    "the session opening Jan 1). From the stored 1-minute bars, else the daily bar a 1D chart shows for that "
+                    "day, at the prices traded then (not adjusted for rolls)."},
+    {"name": "yr_c_open", "group": "8. Daily & Weekly Open", "order": 121, "label": "Yearly Open Color", "type": "color"},
+    {"name": "yr_open_width", "group": "8. Daily & Weekly Open", "order": 121, "label": "Yearly Open Width", "type": "int"},
+    {"name": "yr_open_style", "group": "8. Daily & Weekly Open", "order": 121, "label": "Yearly Open Style", "type": "str",
+     "choices": ["Solid", "Dashed", "Dotted"]},
+    {"name": "yr_open_lb_size", "group": "8. Daily & Weekly Open", "order": 126, "label": "Yearly Open Label Size", "type": "str",
+     "choices": ["Tiny", "Small", "Normal", "Large", "Huge"]},
+    {"name": "yr_open_offset", "group": "8. Daily & Weekly Open", "order": 126, "label": "Yearly Open Label Offset", "type": "int"},
+    {"name": "yr_alert_open", "group": "8. Daily & Weekly Open", "order": 128, "label": "Alert Yearly Open Cross", "type": "bool",
+     "description": _ADDITION + "Off by default."},
+]
 # by NinjaTrader's group and order; Profile From Ticks shares Calc Precision's order and comes before it, as declared
-SCHEMA = sorted([x for x in SCHEMA if x["name"] != "lvl_text"] + _EXTRA,
+SCHEMA = sorted([x for x in SCHEMA if x["name"] != "lvl_text"] + _EXTRA + _TATANKA,
                 key=lambda x: (int(x["group"].split(".")[0]), x["order"], x["name"] != "ProfileTicks"))
 SCHEMA_BY_NAME = {x["name"]: x for x in SCHEMA}
 DEFAULTS = {**amt.DEFAULTS, **EXTRA_DEFAULTS}
@@ -96,6 +150,7 @@ ALERT_NEEDS = {
     "npoc_alert": ("npoc_enable", "npoc_d_show", "npoc_w_show", "npoc_m_show"),
     "pd_alert_hl": ("pd_enable", "pd_showH", "pd_showL"), "pw_alert_hl": ("pw_enable", "pw_showH", "pw_showL"),
     "wk_alert_open": ("wk_showOpen",), "macro_alert_lvl": ("macro_show_poc", "macro_show_month", "macro_show_hl"),
+    "yr_alert_open": ("yr_showOpen",),   # a Tatanka Charts addition (the yearly open)
     "mvp_use_cur_alerts": ("mvp_master", "mvp_show_poc", "mvp_show_vah", "mvp_show_val"),
 }
 
@@ -273,6 +328,27 @@ def pd_job(db_path, symbol: str, windows: list, tick: float) -> dict:
     return out
 
 
+def year_first_open(year: int, group: str | None) -> int:
+    """Tatanka Charts addition (the yearly open): the 17:00 CT open (ms) of `year`'s first session, the first that trades
+    whose trade date (a holiday halt's folded, as Engine.TradeDate) is in `year`. New Year's Day closed: Jan 1's open."""
+    d = datetime(year - 1, 12, 15, 17)
+    for _ in range(45):
+        ms = int(d.replace(tzinfo=sessions.CT).timestamp() * 1000)
+        if sessions.is_open(ms + 60_000, group) and sessions.fold_trade_date((d + timedelta(days=1)).date(), group).year == year:
+            return ms
+        d += timedelta(days=1)
+    return ms
+
+
+def stored_year_open(db, symbol: str, open_ms: int) -> tuple[int, float] | None:
+    """Tatanka Charts addition (the yearly open): the first stored 1-minute bar of the session opening at open_ms, (its
+    start, its open), when it is that session's open (within YEAR_OPEN_FIRST_MS of it); else None (not stored that far
+    back, or stored from later in the session: never a later bar taken for the open)."""
+    row = db.execute("SELECT t, o FROM bars_1m WHERE symbol=? AND t>=? AND t<? ORDER BY t LIMIT 1",
+                     (symbol, open_ms, open_ms + YEAR_OPEN_FIRST_MS)).fetchone()
+    return (int(row[0]), float(row[1])) if row else None
+
+
 def _load_history(db_path, runner: AmtRunner, symbol: str, split: int):
     runner.loaded_at = split   # the sessions whose prior-day value comes from trades are counted back from here
     load_trades(db_path, runner, symbol, split)
@@ -328,6 +404,19 @@ class AmtHub:
         # symbol -> its alert runner dropped by such a reload: it watches the live prices until the one replacing it is
         # ready (a Yearly one takes seconds to load), as a running NinjaTrader chart alerts on through its patch
         self.standby: dict[str, AmtEntry] = {}
+        # Tatanka Charts addition: each symbol's yearly opens, (symbol, year) -> (found: (open ms, price) or None, why
+        # none, where from: "1m" or "1D", when looked up: monotonic s)
+        self.year_kept: dict[tuple[str, int], tuple] = {}
+        self.year_tasks: dict[tuple[str, int], asyncio.Task] = {}   # (symbol, year) -> its daily bar being looked up
+        # Tatanka Charts addition: each symbol's daily bars for Fill From Daily Bars, symbol -> (found: amt_daily's data or
+        # None, why none before the stored minutes, its history's generation then (daily_gen: a gap fill makes them
+        # stale), when to look again if a runner wants them: monotonic s)
+        self.daily_kept: dict[str, tuple] = {}
+        self.daily_tasks: dict[str, asyncio.Task] = {}   # symbol -> its daily bars being looked up
+        self.daily_gen: dict[str, int] = {}
+        self.yahoo_tasks: dict[str, asyncio.Task] = {}   # symbol -> its daily bars before the stored minutes, read
+        self.yahoo_at: dict[str, float] = {}             # (_yahoo_days) and when (monotonic s)
+        self.yahoo_good: dict = {}                       # symbol -> the last of those that held days (Yahoo answered)
         db = getattr(getattr(market, "store", None), "db", None)
         try:   # the first version's, from the trades stored here only: worked out again
             if db is not None:
@@ -581,6 +670,9 @@ class AmtHub:
         self.pd_gen[sym] = self.pd_gen.get(sym, 0) + 1
         self.pd_failed.pop(sym, None)
         self.pd_mem.pop(sym, None)
+        for k in [k for k, v in self.year_kept.items() if k[0] == sym and v[2] != "1m"]:   # its January may be stored now
+            del self.year_kept[k]
+        self.daily_gen[sym] = self.daily_gen.get(sym, 0) + 1   # its daily bars looked up again (the old meanwhile)
         try:
             with self.m.store.db:
                 self.m.store.db.execute("DELETE FROM vp_cache WHERE key LIKE ?", (f"amtpd%|{sym}|%",))
@@ -705,7 +797,10 @@ class AmtHub:
                     "SELECT ts, price, size FROM ticks WHERE symbol=? AND ts>=? AND size>0 ORDER BY ts", (sym, split))]
             try:
                 t0 = time.perf_counter()
+                self._year_start(sym, runner, split)   # the yearly open (a Tatanka Charts addition): never waited for
+                self._daily_start(sym, runner)         # the daily bars kept (a Tatanka Charts addition): never waited for
                 e.runner = runner = await workers.run("study", workers.load_amt, self.m.store.path, runner, sym, split)
+                self._year_apply(sym, runner)
                 self._levels(runner, sym)   # levels that changed while it loaded
                 for b in list(self.m.m1[sym].bars):
                     if b.t >= split:
@@ -723,6 +818,7 @@ class AmtHub:
                 runner.fresh(runner.preview()[1])
                 log.info("AMT %s %sm ready in %.1fs", sym, minutes, time.perf_counter() - t0)
                 self._want_pd(sym, runner)
+                self._daily_after(sym, runner)
             except Exception as ex:
                 log.exception("AMT history failed for %s %sm", sym, minutes)
                 e.error = str(ex)
@@ -736,6 +832,285 @@ class AmtHub:
         if e.error and raise_error:
             raise RuntimeError(e.error)
         return e
+
+    # --- Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: the yearly open -------------------------------
+    # A runner's load never waits for it: the open kept, else the year's first stored minute (one indexed read of the
+    # store, as the load's own), else the daily bar looked up in the background (_year_lookup), pushed into the runners
+    # when it answers (found_year_open) and drawn at their next update; until then the status says it is being looked up.
+    def _year_start(self, sym: str, runner: AmtRunner, before: int):
+        """The yearly opens a runner of `sym` loading history to `before` (ms) can need, for the bars fed after them:
+        each year of its trade dates whose first session opened by `before`, as known now (year_opens), and why for one
+        not known (year_notes). Those not known are looked up in the background."""
+        if not runner.S.yr_showOpen:
+            return
+        group = getattr(self.m.instruments[sym], "calendar", None)
+        opens, notes = {}, {}
+        for year in range(amt.trading_date(ct(before - history_days(runner.S) * 86_400_000)).year,
+                          amt.trading_date(ct(before)).year + 1):
+            o = year_first_open(year, group)
+            if o >= before:
+                continue
+            got, why = self._year_now(sym, year, o)
+            if got is not None:
+                opens[year] = got
+            else:
+                notes[year] = why
+        runner.year_opens, runner.year_notes = opens, notes
+
+    def _year_now(self, sym: str, year: int, open_ms: int) -> tuple[tuple[int, float] | None, str]:
+        """`sym`'s open of `year` (its first session opening at open_ms) as known now: kept (year_kept: once per symbol
+        and year; one not found is looked for again after YEAR_OPEN_RETRY_S), else the session's first stored 1-minute
+        bar, else none yet: its daily bar is looked up in the background (once, however many runners ask)."""
+        key = (sym, year)
+        kept = self.year_kept.get(key)
+        if kept is not None and (kept[0] is not None or time.monotonic() - kept[3] < YEAR_OPEN_RETRY_S):
+            return kept[0], kept[1]
+        got = stored_year_open(self.m.store.db, sym, open_ms)
+        if got is not None:
+            self.year_kept[key] = (got, "", "1m", time.monotonic())
+            log.info("AMT %s yearly open %s: %s (1m)", sym, year, got[1])
+            return got, ""
+        if key not in self.year_tasks:
+            self.year_tasks[key] = asyncio.get_running_loop().create_task(self._year_lookup(sym, year, open_ms))
+        return None, YEAR_LOOKING
+
+    async def _year_lookup(self, sym: str, year: int, open_ms: int):
+        """In the background: the daily bar a 1D chart shows for the year's first trade date (_daily_open), with
+        NinjaTrader asked for the older minutes as a 1D chart scrolled back asks (gapfill.want_older; once they are
+        stored, reload() looks again). Kept, and pushed into the runners of `sym`, found or not."""
+        key = (sym, year)
+        try:
+            gf = getattr(self.m, "gapfill", None)
+            floor = gf.floor(sym) if gf is not None else None
+            if floor is not None and floor > open_ms:   # not stored that far back: asked for, as a scrolled 1D chart asks
+                gf.want_older(sym, floor - open_ms + 86_400_000)
+            got, why = await self._daily_open(sym, open_ms)
+        except Exception:   # never the Toolkit's failure: no line, and the status says why
+            log.exception("AMT %s: yearly open %s not looked up", sym, year)
+            got, why = None, "the lookup failed"
+        finally:
+            self.year_tasks.pop(key, None)
+        if got is None:   # nothing has it, or (why) its daily bar didn't come: looked for again after YEAR_OPEN_RETRY_S
+            when = f"{ct(open_ms):%Y-%m-%d %H:%M} CT"
+            why = (f"no stored 1-minute bar from the year's first session ({when}) and {why}" if why else
+                   f"no stored 1-minute or daily bar from the year's first session ({when})")
+        self.year_kept[key] = (got, why, "1D", time.monotonic())
+        log.info("AMT %s yearly open %s: %s", sym, year, f"{got[1]} (1D)" if got else why)
+        self._year_push(sym, year, got, why)
+
+    def _year_push(self, sym: str, year: int, got, why: str):
+        """A yearly open looked up in the background: into every loaded runner of `sym` (the charts', the alerts', a
+        replay's), drawn at its next update. One still loading takes it when its load is done (_year_apply)."""
+        for e in [*self.entries.values(), *self.standby.values()]:
+            if e.runner.symbol == sym and e.ready.is_set() and not e.error:
+                e.runner.found_year_open(year, got, why)
+                e.sig = None   # step() sends it to the charts on it
+        for (client, sid), rp in list(self.replays.items()):
+            if rp.want[0] != sym:
+                continue
+            rp.runner.found_year_open(year, got, why)
+            lock = self.replay_locks.get((client, sid))
+            if not client.closed and sid in client.amt_state and not (lock and lock.locked()):
+                rp.runner.preview()
+                client.put(self._message(rp, client, sid, full=False))
+
+    def _year_apply(self, sym: str, runner: AmtRunner):
+        """A runner just loaded: the yearly opens looked up while it loaded."""
+        for year in list(runner.year_notes):
+            kept = self.year_kept.get((sym, year))
+            if kept is not None:
+                runner.found_year_open(year, kept[0], kept[1])
+
+    async def _daily_open(self, sym: str, open_ms: int) -> tuple[tuple[int, float] | None, str]:
+        """The open of the daily bar a 1D chart shows for the trade date of the session opening at open_ms, from the
+        free daily data it shows before its stored minutes: the market's own (Market._older_days, Yahoo's front month on
+        a live feed, none on the simulator), put before an empty 1D series as a 1D chart's are (_yahoo_days, read once
+        for this and Fill From Daily Bars), waited for at most YEAR_OPEN_DAILY_WAIT_S. ((open ms, price) or None, "" or
+        why it couldn't be had)."""
+        if getattr(self.m, "_older_days", None) is None:
+            return None, ""
+        group = getattr(self.m.instruments[sym], "calendar", None)
+        day = lambda ms: sessions.fold_trade_date((ct(ms) + timedelta(hours=7)).date(), group)   # noqa: E731
+        want = day(open_ms)
+        try:
+            sr = await asyncio.wait_for(asyncio.shield(self._yahoo_days(sym)), YEAR_OPEN_DAILY_WAIT_S)
+        except asyncio.TimeoutError:
+            return None, f"its daily bar didn't come in {YEAR_OPEN_DAILY_WAIT_S:g} s"
+        except Exception as e:   # never the Toolkit's failure: no line, and the status says why
+            if _network(e):
+                log.info("AMT %s: daily bars not read: %s", sym, type(e).__name__)
+            else:
+                log.exception("AMT %s: daily bars not read", sym)
+            return None, "its daily bar couldn't be read"
+        b = next((x for x in sr.bars if day(x.t) == want), None)
+        return ((open_ms, float(b.o)) if b is not None else None), ""
+
+    def _yahoo_days(self, sym: str) -> asyncio.Task:
+        """The free daily bars a 1D chart of `sym` shows before its stored minutes (Market._older_days on an empty 1D
+        series: every day it has), read once for the yearly open and Fill From Daily Bars (Tatanka Charts additions): a
+        read under way, or one done less than YAHOO_DAYS_KEPT_S ago, is shared. Its waiters time out on their own."""
+        t = self.yahoo_tasks.get(sym)
+        if t is None or (t.done() and time.monotonic() - self.yahoo_at.get(sym, 0.0) > YAHOO_DAYS_KEPT_S):
+            t = self.yahoo_tasks[sym] = asyncio.get_running_loop().create_task(self._read_yahoo_days(sym))
+            t.add_done_callback(lambda x: x.cancelled() or x.exception())   # its waiters may all have timed out
+            self.yahoo_at[sym] = time.monotonic()
+        return t
+
+    async def _read_yahoo_days(self, sym: str):
+        """_yahoo_days' read: an empty 1D series with the days _older_days would put before it. Through Market._older_rows
+        where the market has it, so Yahoo not answering raises (the status says so, not that there are none)."""
+        from .bars import make_series, parse_spec
+        inst = self.m.instruments[sym]
+        spec = parse_spec("1D")
+        sr = make_series(spec, inst.tick_size, inst.decimals, 3000, getattr(inst, "rth", None), studies=False,
+                         group=getattr(inst, "calendar", None))
+        rows = getattr(self.m, "_older_rows", None)
+        if rows is None:   # (a market without it: its _older_days as it is)
+            await self.m._older_days(sym, sr, spec)
+            return sr
+        days = await rows(sym, spec, sr.bars.maxlen)
+        if days is not None:
+            from .market import prepend_older
+            prepend_older(sr, days)   # as _older_days puts them before an empty series
+        return sr
+
+    # --- Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: Fill From Daily Bars When Minutes Are Short ------
+    # A runner's load never waits for them: it takes the daily bars kept for its symbol (or none yet), and when the bar it
+    # stands on wants them (a prior week or month the minutes don't cover, too few days for the Daily ATR) and those kept
+    # are none, stale or another runner's newer, they are looked up in the background (_daily_lookup); a runner they give
+    # a line or the ATR loads again with them (_daily_refresh), as after a prior-day job.
+    def _daily_start(self, sym: str, runner: AmtRunner):
+        """A runner about to load: the daily bars kept for `sym`, or none and why (being looked up)."""
+        if not runner.S.daily_fill:
+            return
+        kept = self.daily_kept.get(sym)
+        if kept is not None and kept[0] is not None:
+            runner.set_daily(kept[0])
+        else:
+            runner.set_daily(None, kept[1] if kept is not None and sym not in self.daily_tasks else DAILY_LOOKING)
+
+    def _daily_after(self, sym: str, runner: AmtRunner):
+        """A runner loaded or stepped: its symbol's daily bars looked up if it wants them and none are kept, or those kept
+        are from before its history changed, from before the trade date it is on, or due again (DAILY_RETRY_S without
+        days before the stored minutes, else DAILY_REFRESH_S); one that loaded with other daily bars than those kept takes
+        them (_daily_refresh)."""
+        if not runner.daily_wants():
+            return
+        kept = self.daily_kept.get(sym)
+        # (looked up before the trade date the runner is on: Yahoo's bar of the day done since, to check it on, is new)
+        behind = kept is not None and kept[0] is not None and kept[0].get("asof", "") < runner.daily_seen[5].date().isoformat()
+        if kept is None or kept[2] != self.daily_gen.get(sym, 0) or time.monotonic() >= kept[3] or behind:
+            if sym not in self.daily_tasks:
+                self.daily_tasks[sym] = asyncio.get_running_loop().create_task(self._daily_lookup(sym))
+        elif kept[0] is not None and runner.daily_token != kept[0]["token"]:
+            asyncio.get_running_loop().call_soon(self._daily_refresh, sym)
+
+    async def _daily_lookup(self, sym: str):
+        """In the background: `sym`'s daily bars (_daily_bars), kept, then given to its runners (_daily_refresh). Yahoo not
+        answering: built with Yahoo's days read before, if any, and the store as it is now (so a day the minutes hold
+        since is theirs), and tried again after DAILY_RETRY_S."""
+        gen = self.daily_gen.get(sym, 0)
+        try:
+            data, why, failed = await self._daily_bars(sym)
+        except Exception:   # never the Toolkit's failure: no line, and the status says why
+            log.exception("AMT %s: daily bars not looked up", sym)
+            data, why, failed = None, "the daily bars couldn't be read", True
+        finally:
+            self.daily_tasks.pop(sym, None)
+        again = time.monotonic() + (DAILY_RETRY_S if data is None or data.get("note") or failed else DAILY_REFRESH_S)
+        self.daily_kept[sym] = (data, why, gen, again)
+        log.info("AMT %s daily bars: %s", sym, f"{len(data['days'])} up to the first stored day" if data else why)
+        self._daily_refresh(sym)
+
+    def _daily_refresh(self, sym: str):
+        """The daily bars kept for `sym` to its loaded runners that have others: one they change (a line, the ATR, a
+        price: AmtRunner.daily_changes) loads again with them; the others take them as they run (their status). None
+        found: the runners without any are told why."""
+        kept = self.daily_kept.get(sym)
+        if kept is None:
+            return
+        data, why = kept[0], kept[1]
+        token = data["token"] if data is not None else ""
+        live = replay = False
+        # a replay stepping (its lock held: feed_minutes adds minutes in a thread) is left alone: it takes them at the
+        # end of its step (_daily_after), never while its days change under daily_changes or set_daily
+        busy = {k for k, lock in self.replay_locks.items() if lock.locked()}
+        runners = [(e.runner, e) for e in self.entries.values() if e.ready.is_set() and not e.error] + \
+            [(rp.runner, None) for k, rp in self.replays.items() if k not in busy]
+        for r, e in runners:
+            if r.symbol != sym or not r.S.daily_fill or (r.daily_token == token if data is not None else r.dbars is not None):
+                continue
+            if data is not None and r.daily_changes(data):
+                live, replay = live or e is not None, replay or e is None
+                continue
+            r.set_daily(data, why)
+            if e is not None:
+                e.sig = None   # step() sends the status to the charts on it
+        if live:
+            log.info("AMT %s: loading again with the daily bars", sym)
+            self._rebuild(sym)   # replaying charts too
+        elif replay:
+            self._reset_replays(lambda s: s == sym, keep=True)
+
+    async def _daily_bars(self, sym: str) -> tuple[dict, str, bool]:
+        """The daily bars a 1D chart of `sym` shows up to its first stored day (amt_daily.DailyBars' data): its stored
+        days built from the stored minutes as a 1D chart's are (in a worker), and the days before them as Market's
+        _older_days reads them (Yahoo's front month on a live feed, none on the simulator: _yahoo_days, waited for at
+        most DAILY_WAIT_S) and merges them (market.prepend_older); with Yahoo's own bars from the first stored day on, to
+        check its contract, and the chart's last roll. (data, why there are none before the stored minutes ("" when
+        there are), whether Yahoo didn't answer)."""
+        from .bars import make_series, parse_spec
+        inst = self.m.instruments[sym]
+        group = getattr(inst, "calendar", None)
+        spec = parse_spec("1D")
+        sr = make_series(spec, inst.tick_size, inst.decimals, 3000, getattr(inst, "rth", None), studies=False, group=group)
+        self.m.flush_for_read()
+        now = int(time.time() * 1000)
+        split = now // 60_000 * 60_000
+        sr = await workers.run("chart", workers.build_series, self.m.store.path, sr, sym, spec, 0, split, now)
+        day = lambda ms: sessions.fold_trade_date((ct(ms) + timedelta(hours=7)).date(), group)   # noqa: E731
+        stored = {day(b.t) for b in sr.bars}
+        row = self.m.store.db.execute("SELECT MIN(t) FROM bars_1m WHERE symbol=? AND t>=? AND t<?",
+                                      (sym, split - (spec.history_days or 400) * 86_400_000, split)).fetchone()
+        yahoo, why, failed, merged = None, "", False, False
+        if getattr(self.m, "_older_days", None) is not None:
+            try:
+                yahoo = await asyncio.wait_for(asyncio.shield(self._yahoo_days(sym)), DAILY_WAIT_S)
+            except asyncio.TimeoutError:
+                why, failed = f"Yahoo's daily bars didn't come in {DAILY_WAIT_S:g} s", True
+            except Exception as e:   # never the Toolkit's failure: no line, and the status says why
+                if _network(e):
+                    log.info("AMT %s: Yahoo's daily bars not read: %s", sym, type(e).__name__)
+                else:
+                    log.exception("AMT %s: Yahoo's daily bars not read", sym)
+                why, failed = "Yahoo's daily bars couldn't be read", True
+        if yahoo is not None and yahoo.bars:
+            self.yahoo_good[sym] = yahoo   # Yahoo's days as read last: what a lookup Yahoo fails takes (with the store now)
+        elif failed and sym in self.yahoo_good:
+            yahoo = self.yahoo_good[sym]
+        if yahoo is not None:
+            from .market import prepend_older
+            merged = prepend_older(sr, yahoo)   # as Market._older_days puts them before a 1D chart's stored days
+        today = sessions.fold_trade_date(amt.trading_date(ct(now)).date(), group)   # not done: none of its bars kept
+        first = min(stored) if stored else None
+        days = []
+        for b in sr.bars:
+            d = day(b.t)
+            if d >= today or (first is not None and d > first):
+                continue
+            src = "1D" if d not in stored else "1m+1D" if merged else "1m"
+            days.append([d.isoformat(), b.o, b.h, b.l, b.c, src])
+        if not why and not any(x[5] == "1D" for x in days):
+            why = f"a 1D chart of {sym} has no daily bars before its stored minutes"
+        note = "" if any(x[5] == "1D" for x in days) else why   # (Yahoo's days read before stand in while it fails)
+        mine = {} if yahoo is None or first is None else \
+            {day(b.t).isoformat(): [b.h, b.l] for b in yahoo.bars if first <= day(b.t) < today}
+        rolled = getattr(self.m, "_rolled_at", None)
+        data = {"days": days, "yahoo": mine, "first_ms": row[0] if row else None, "rolled": rolled(sym) if rolled else 0,
+                "contract": str((getattr(self.m, "contracts", None) or {}).get(sym) or ""), "group": group, "note": note,
+                "asof": today.isoformat()}
+        data["token"] = hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+        return data, why, failed
 
     def _shown(self) -> set:
         """The runners' keys that charts show (or ask again for after a reload)."""
@@ -847,7 +1222,10 @@ class AmtHub:
                     runner.tick_kept = kept[3]   # loaded again, not gone back: the sessions its run had
                 self._replay_levels(runner, sym, cut)
                 t0 = time.perf_counter()
+                self._year_start(sym, runner, cut)   # the yearly open (a Tatanka Charts addition): never waited for
+                self._daily_start(sym, runner)       # the daily bars kept (a Tatanka Charts addition): never waited for
                 runner = await workers.run("study", workers.load_amt, self.m.store.path, runner, sym, cut)
+                self._year_apply(sym, runner)
                 rp = ReplayAmt(runner, want, cut, gen)
                 log.info("AMT %s %sm replay at %s loaded in %.1fs", sym, minutes, datetime.fromtimestamp(cut / 1000, sessions.CT)
                          .strftime("%Y-%m-%d %H:%M"), time.perf_counter() - t0)
@@ -884,6 +1262,7 @@ class AmtHub:
             r = rp.runner
             r.commit_ready()
             r.preview()
+            self._daily_after(sym, r)
             if full:
                 client.amt_state.pop(sid, None)
             client.put(self._message(rp, client, sid, full=full, profile=True))
@@ -938,6 +1317,8 @@ class AmtHub:
         self.roll_pending.add(sym)
         self.roll_hold[sym] = int(time.time() * 1000) + ROLL_HOLD_MS
         self.standby.pop(sym, None)
+        # a Tatanka Charts addition: the daily bars kept hold the roll before this one; looked up again when wanted
+        self.daily_gen[sym] = self.daily_gen.get(sym, 0) + 1
         e = self.entries.get(self.alert_key(sym))
         if e and e.ready.is_set() and not e.error:
             e.runner.tracker.Reset()
@@ -1012,6 +1393,7 @@ class AmtHub:
             frame, pn = r.preview()
             if r.pd_missing:
                 self._want_pd(sym)
+            self._daily_after(sym, r)
             tk = self.m.last_tick.get(sym)
             if cfg and frame is not None and tk and now - tk.ts < LIVE_BAR_AGE_MS:   # live data only
                 self._notify(sym, r.fresh(notices + pn), tk.price)

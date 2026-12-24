@@ -1,11 +1,14 @@
 """Alert delivery: a private Discord webhook, ntfy phone push, and the app's own notifications (webpush.py). URLs are
-never logged."""
+never logged. An alert on Interactive Brokers data goes to the app's own notifications and the private Discord channels
+only (send_private, ibkr_rule.py)."""
 import asyncio
 import json
 import logging
 import time
 
 import httpx
+
+from . import ibkr_rule
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +43,7 @@ class Notifier:
         self.last: dict[str, tuple[bool, int]] = {}   # channel -> (delivered, when): the Connections status
         self.push = None   # webpush.Push: the app on phones and PCs that turned notifications on
         self.extra: list[tuple[str, str, str]] = []   # more Discord channels and ntfy topics: (id, kind, url)
+        self.private: set[str] = set()   # the Discord alert channels that count as private (Connections.private): ids
         self.locks: dict[str, asyncio.Lock] = {}   # one message at a time to each channel (a burst at the open: in turn)
         self.failing: dict[str, float] = {}   # channel -> when its last message failed (monotonic): the ones raised
                                               # before then, queued behind it, try once
@@ -121,6 +125,29 @@ class Notifier:
             else:
                 log.warning("%s delivery failed: %s", name, type(r).__name__ if isinstance(r, Exception) else r)
         return ",".join(ok)
+
+    def private_discord(self) -> list[tuple[str, str]]:
+        """(id, url) of each Discord alert channel that counts as private (ibkr_rule.py) and has a URL; never one the
+        server knows other people read (checked again here, at the send)."""
+        out = [("discord", self.discord)] + [(cid, url) for cid, kind, url in self.extra if kind == "discord"]
+        return [(cid, url) for cid, url in out if url and cid in self.private and not ibkr_rule.shared(url)]
+
+    async def send_private(self, title: str, message: str, discord: bool = True) -> tuple[list[str], list[str]]:
+        """An alert on Interactive Brokers data (ibkr_rule.py): the app notifications and the private Discord alert
+        channels only, never ntfy or another Discord channel, whatever is set. Gives (the channels that took it, the ones
+        that did not): "app", "discord", "discord-2"...; both empty when none is set up. discord: False, the app
+        notifications alone (a headline alert, unless it is asked for there too: headlines.py)."""
+        jobs = [(cid, self._discord(title, message, url)) for cid, url in (self.private_discord() if discord else [])]
+        if self.push is not None and self.push.count():
+            jobs.append(("app", self._push(title, message)))
+        results = await asyncio.gather(*(j for _, j in jobs), return_exceptions=True)
+        took, failed = [], []
+        for (name, _), r in zip(jobs, results):
+            self.last[name] = (r is True, int(time.time() * 1000))
+            (took if r is True else failed).append(name)
+            if r is not True:
+                log.warning("%s delivery failed: %s", name, type(r).__name__ if isinstance(r, Exception) else r)
+        return took, failed
 
     async def _discord(self, title, message, url=None, tries: int = SEND_TRIES, queue: bool = True) -> bool:
         body = {"username": "Chart Alerts", "content": f"**{title}**\n{message}"}

@@ -138,3 +138,33 @@ def test_journal_unseen_opening_fill_long_ago_does_not_hide_later_trades(tmp_pat
     r = _journal(tmp_path, monkeypatch, fills, T, T + DAY_MS)
     assert [(t["side"], t["qty"], t["points"], t["open"]) for t in r["trades"]] == [("long", 1, 4.0, False)]
     assert r["stats"]["trades"] == 1 and r["stats"]["open"] == 0
+
+
+def test_a_trade_s_key_and_ids_come_from_the_fills_on_its_entry_side():
+    """The scale-in and reversal above: the fill that closed the long and opened the short is the short's key, not the
+    long's; ids are the entry side's, every all of them; traded is what was closed."""
+    fills = [fill(T, 1, 1, 6900.0, 1), fill(T + 60_000, 1, 1, 6898.0, 2), fill(T + 120_000, -1, 1, 6905.0, 3),
+             fill(T + 180_000, -1, 3, 6906.0, 4), fill(T + 240_000, 1, 2, 6902.0, 5)]
+    lg, sh = journal.trades(fills)
+    assert (lg["key"], lg["ids"], lg["every"], lg["traded"]) == ("x1", ["x1", "x2"], ["x1", "x2", "x3", "x4"], 2)
+    assert (sh["key"], sh["ids"], sh["every"], sh["traded"]) == ("x4", ["x4"], ["x4", "x5"], 2)
+    assert (round(lg["net"], 2), round(sh["net"], 2)) == (643.2, 396.6)
+    pos = {"account": "Sim101", "symbol": "ES", "contract": "ES 12-26", "ts": T, "qty": 2, "avg_price": 6899.0, "point_value": 50.0}
+    p = journal.trades([fill(T + 60_000, 1, 1, 6902.0, 6), fill(T + 120_000, -1, 3, 6905.0, 7)], [pos])[0]
+    assert p["from_position"] and (p["key"], p["ids"], p["traded"]) == (f"pos:ES 12-26:{T}", ["x6"], 3)
+
+
+def test_scaled_out_and_in_again_counts_every_contract_closed():
+    """Long 2, 1 out, 1 in again, 2 out: 2 at most, 3 closed."""
+    t = journal.trades([fill(T, 1, 2, 6900.0, 1), fill(T + 1, -1, 1, 6902.0, 2), fill(T + 2, 1, 1, 6901.0, 3),
+                        fill(T + 3, -1, 2, 6904.0, 4)])[0]
+    assert (t["qty"], t["traded"], round(t["gross"], 2), round(t["net"], 2)) == (2, 3, 450.0, 441.84)
+
+
+def test_a_scratch_is_neither_a_win_nor_a_loss():
+    """Out at the entry with no commission: in the win rate's denominator, in neither count (before: a loss of $0.00)."""
+    f = [fill(T, 1, 1, 6900.0, 1, comm=0), fill(T + 1, -1, 1, 6900.0, 2, comm=0),
+         fill(T + 2, 1, 1, 6900.0, 3, comm=0), fill(T + 3, -1, 1, 6901.0, 4, comm=0)]
+    st = journal.stats(journal.trades(f))
+    assert (st["trades"], st["wins"], st["losses"], st["scratch"], st["win_rate"], st["avg_loss"]) == (2, 1, 0, 1, 50.0, None)
+    assert [journal.outcome(x) for x in (0.005, 0.004, 0.0, -0.004, -0.005)] == [1, 0, 0, 0, -1]

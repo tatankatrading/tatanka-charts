@@ -186,6 +186,7 @@ const els = {};
 const mk = () => { const e = { textContent: '', className: '', hidden: false, sel: {}, children: [], append(...k) { this.children.push(...k); },
   replaceChildren(...k) { this.children = k; } }; e.querySelector = (s) => (e.sel[s] ||= mk()); return e; };
 const document = { createElement: () => mk() }, $ = (s) => (els[s] ||= mk()), px = (v) => v.toFixed(2), wlKey = (t) => t, wlIsFormula = () => false;
+const ixDataCells = () => [];   // (ES levels on SPX: not on this chart)
 const bars = [{ t: 1, o: -0.52, h: -0.52, l: -0.52, c: -0.52 }, { t: 2, o: -0.50, h: -0.50, l: -0.50, c: -0.50 }];
 const S = { symbol: 'FRED:NFCI', instruments: {}, lastBar: bars[1], replay: false, ext: { source: 'fred' }, cs: { dataWin: true }, bars, hoverIdx: 1,
   quotes: { 'FRED:NFCI': { s: 'FRED:NFCI', last: -0.50, prev: -0.52, src: 'fred' } } };
@@ -211,11 +212,11 @@ const api = async (m, p) => ({ origin: 'paste', count: 3, date: '2026-10-30', pa
 const indDlg = { refresh: noop }, levelLinesOf = () => [], watch = { setDoc: noop, markActive: noop }, chartSym = (s) => s, TK_MULTI = false;
 const drawings = { state: {} }, workspaces = null, calOpen = () => false, isExtSym = () => false, indReady = () => true;
 const bondTick = () => 0, inst = () => ({ tick_size: 0.25 });   // no Treasury here: the range as stored
-const llShared = () => S.symbol, indSym = (key, sym = S.symbol) => sym;
+const llShared = () => S.symbol, indSym = (key, sym = S.symbol) => sym, avSymbolChanged = noop;
 const instKeys = () => ['lines'], llPrimOf = () => llPrim;
 const [renderRth, applyPriceFormat, indsBuild, indSets, applyStudyVisibility, drawLevels, renderAmtMenu, versionCheck, updateNote, tabSync,
   buildHeader, renderAlerts, renderEvents, moveSharedOut, loadInd, calLoad, tplLoad, shareLoad, setupCheck, cellPost, notifyStatus, pushHello,
-  subscribe] = Array(23).fill(noop);
+  subscribe, ixLevelsMsg] = Array(24).fill(noop);
 const loadAmtServer = async () => {}, loadGapAlerts = async () => {}, llPrim = { update: noop }, rangePrim = llPrim, alertPrim = llPrim;
 const journalOpen = () => false, journalLoad = noop;   // the Journal's reconnect reload (another part of hello)
 let indHeard = null, tapeWant = '';

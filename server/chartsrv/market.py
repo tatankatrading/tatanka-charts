@@ -11,7 +11,7 @@ from dataclasses import asdict, replace
 
 import httpx
 
-from . import dsma, htfema, packages, sessions, stopping, workers
+from . import dsma, htfema, ibkr_rule, packages, sessions, stopping, workers
 from . import watchlists as wl
 from .alerts import AlertEngine
 from .amt_hub import AmtHub
@@ -23,7 +23,10 @@ from .notify import Notifier
 from .store import Store, bar_1m_start, drop_settlement_bars, drop_weekend_prints, iter_bars_1m, iter_ticks, sweeps
 from .studies import ProfileBook, range_profile
 from .vp_service import VpService
+from .ib_history import IbHistory
 from .gapfill import ROLLED, GapFill
+from .rolls import Rolls
+from .roll_shift import RollShift
 from .settlement import Settlements
 from .daily_levels import DailyLevels
 from .indicators import IndicatorSettings
@@ -44,6 +47,7 @@ from .feeds.sdk import without_keys
 from .feeds.yahoo import CloseFill, market_day
 from .free_alerts import FreeAlerts
 from .ind_alerts import IndicatorAlerts
+from .index_levels import AlertLines, alert_tick
 from .packages import Installer
 from .updates import Updates
 from .upkeep import Upkeep
@@ -51,6 +55,7 @@ from .plugins import Plugins
 from .symbols import SymbolDB
 from .study_alerts import StudySources
 from .templates import Templates
+from .tpo_alerts import TpoAlerts
 from .tpo_service import TpoService
 from .webpush import Push
 from .workspaces import Workspaces
@@ -74,6 +79,17 @@ RANGE_TICKS_MAX_MS = 3 * DAY_MS   # longer visible-range/composite profiles use 
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _flow(m, what: str, *args):
+    """A call to the order flow alerts, when they loaded (a stand-in market of a test may have none); their trouble is
+    logged, never the caller's."""
+    f = getattr(m, "flow_alerts", None)
+    if f is not None:
+        try:
+            getattr(f, what)(*args)
+        except Exception:
+            log.exception("order flow alerts: %s failed", what)
 
 
 
@@ -180,6 +196,28 @@ def build_history(db_path, series: Series, symbol: str, spec: BarSpec, cutoff_ro
     series.end_bulk()
 
 
+def prepend_older(sr: Series, days: Series) -> bool:
+    """Market._older_days' merge: the bars of `days` (Yahoo's daily bars) before a daily series' first one go in front of
+    it, as many as it holds, and its first bar, a partial day, takes the same day's open, high, low and volume. Nothing
+    for a series full, or with a year or more stored. Whether its first bar took that day's (the AMT Toolkit's daily bars
+    come the same way: amt_hub._daily_bars)."""
+    if len(sr.bars) >= (sr.bars.maxlen or 0):
+        return False
+    first = sr.bars[0].t if sr.bars else now_ms()
+    if now_ms() - first > SHORT_HISTORY_MS:
+        return False
+    older = [replace(b) for b in days.bars if b.t < first]   # copies: `days` may be another series' too
+    same = next((b for b in days.bars if b.t == first), None)
+    if same is not None and sr.bars:
+        b0 = sr.bars[0]
+        b0.o, b0.h, b0.l, b0.v = same.o, max(b0.h, same.h), min(b0.l, same.l), max(b0.v, same.v)
+    older = older[-(sr.bars.maxlen - len(sr.bars)):]
+    for i, b in enumerate(reversed(older)):
+        b.seq = -1 - i   # before the stored bars' 1, 2, ...
+        sr.bars.appendleft(b)
+    return same is not None and bool(sr.bars)
+
+
 class Market:
     def __init__(self, settings: Settings, instruments: dict[str, Instrument], watchlists: dict,
                  store: Store, notifier: Notifier, http: httpx.AsyncClient, plugins: Plugins | None = None):
@@ -194,12 +232,14 @@ class Market:
         self.s = settings = self.connections.effective()
         notifier.discord, notifier.ntfy = settings.discord_webhook, settings.ntfy_url
         notifier.extra = self.connections.extras()
+        notifier.private = self.connections.private_alert_ids(settings)   # where IBKR data may go (ibkr_rule.py)
         self.push = Push(store, http)   # the app's own notifications, on each device that turned them on
         notifier.push = self.push
         self.instruments = instruments
         self.wl = watchlists                  # the watchlist document (watchlists.py)
         self.chart_keys: dict[str, float] = {}   # free-data charts' quote keys -> when to stop quoting them (monotonic)
-        # the quotes the lists and charts need: a chart future's as its front month (ES1!), as the lists write it
+        # the quotes the lists and charts need: a chart future's as ES1!, as the lists write it (of the contract it is
+        # charted on: on_quote)
         self.watch_keys = wl.quote_keys(watchlists, instruments) | {f"{s}1!" for s in instruments}
         self.store = store
         self.notifier = notifier
@@ -210,8 +250,19 @@ class Market:
         self.books: dict[str, BookEntry] = {}
         self.contracts: dict[str, str] = dict(store.get_setting("contracts", {}) or {})   # symbol -> "ES 03-27"
         self.quote_contracts: dict[str, str] = dict(store.get_setting(QUOTE_CONTRACTS, {}) or {})   # quote_contract
+        # A chart future's watchlist quote is of the contract it is charted on (quote_month, on_quote). nt_quoting: the
+        # contract NinjaTrader quotes a chart future another feed supplies on (its C|..|quote line: its own roll dates).
+        # nt_last: NinjaTrader's last numbers (last, prior close) of a chart future it supplies; nt_rolled: those of its
+        # old contract at a roll, which its Q lines carry until the new one's come. quote_skipped: key -> {source:
+        # (the contract its quote was of, or None, when)}: a source's quotes left out as not the chart's contract.
+        self.nt_quoting: dict[str, str] = {}
+        self.nt_last: dict[str, tuple] = {}
+        self.nt_rolled: dict[str, dict] = {}
+        self.quote_skipped: dict[str, dict] = {}
         self.old_names = self._old_names()   # symbol -> its stored contract, perhaps in the IBKR plugin's old naming
         self.gapfill = GapFill(self)
+        self.rolls = Rolls(self)   # a roll by volume checked before it goes (add-on 24's U line)
+        self.roll_shift = RollShift(self)   # the lines drawn before a roll, moved by its spread when asked
         self.settlements = Settlements(self, getattr(settings, "config_dir", None))
         self.workspaces = Workspaces(store)
         self.symbols = SymbolDB(store, instruments, http, settings.fred_api_key, settings.symbols_online)
@@ -223,6 +274,22 @@ class Market:
         self.cot = Cot(store, http, settings.config_dir, instruments)   # CFTC Commitments of Traders
         self.calendar = EconCalendar(self)                 # economic releases, and warnings before them
         self.earnings = Earnings(self)                     # major companies' earnings dates, for the same tab
+        # news headlines, for the same tab (headlines.py). If it fails to load, the server runs exactly as it does
+        # without it.
+        self.headlines = None
+        try:
+            from .headlines import Headlines
+            self.headlines = Headlines(self)
+        except Exception as e:   # noqa: BLE001
+            log.error("Headlines not loaded (%s: %s): the app runs without them", type(e).__name__, e)
+        # trades placed in Jigsaw daytradr, read from its logs for the Journal and the chart (jigsaw.py). If it fails to load,
+        # the server runs exactly as it does without it.
+        self.jigsaw = None
+        try:
+            from .jigsaw import Jigsaw
+            self.jigsaw = Jigsaw(self)
+        except Exception as e:   # noqa: BLE001
+            log.error("Jigsaw's logs not read (%s: %s): the app runs without them", type(e).__name__, e)
         self.auth = Auth(store)        # the app's password and signed-in devices
         self.templates = Templates(store)   # chart, drawing and indicator templates, on every device
         self.branding = Branding(store)     # the app's name and logo (Connections > Branding)
@@ -232,11 +299,13 @@ class Market:
         self.ext = ExtBars(self)   # charts of what has no live feed here: Yahoo and FRED history
         self.ind = IndicatorSettings(store)   # TPO, Gap, 1hr EMA, If/Then, Level Lines, volume profile settings
         self.vp = VpService(self)              # the Session, Auto Anchored and Periodic volume profiles
+        self.ibhist = IbHistory(self)          # ...and a stock's history from IBKR for them, when one is on
         self.amt = AmtHub(self)
         self.daily = DailyLevels(self)   # the AMT Toolkit's daily levels: levels file or link, else the pasted line
         self.levels = Levels(self)       # ...as one set per symbol: the Daily levels study, level alerts, /api/levels
         self._seed_nt_settings()
         self.tpo = TpoService(self)
+        self.tpo_alerts = TpoAlerts(self)   # the TPO Profile's prior POC alert (each symbol's, off by default)
         self.gaps = GapService(self)
         self.dirty: dict[tuple[str, int], Bar] = {}
         self.tick_buf: list[Tick] = []
@@ -273,6 +342,9 @@ class Market:
         self.alerts.studies = self.study_sources.value
         self.ind_alerts = IndicatorAlerts(self)
         self.alerts.indicators = self.ind_alerts.check
+        self.index_alerts = AlertLines(self)   # "ES levels on SPX" alerts: the lines the chart draws, kept up to date
+        self.alerts.index_lines = self.index_alerts.lines
+        self.alerts.index_tick = lambda fut: alert_tick(self, fut)
         self.stale: set[str] = set()
         self.started = now_ms()
         self.tasks: list[asyncio.Task] = []
@@ -286,6 +358,21 @@ class Market:
         self.recent = {"charts": [x for x in rec.get("charts", []) if isinstance(x, list) and len(x) == 3][:RECENT_KEEP],
                        "amt": [x for x in rec.get("amt", []) if isinstance(x, list) and len(x) == 2][:RECENT_KEEP]}
         self._bare_futures()
+        # The range volume profile drawing (range_vp.py). If it fails to load, the server runs without it (its route says 503).
+        self.range_vp = None
+        try:
+            from .range_vp import RangeProfiles
+            self.range_vp = RangeProfiles(self)
+        except Exception as e:   # noqa: BLE001
+            log.error("range volume profiles not loaded (%s: %s): the app runs without them", type(e).__name__, e)
+        # Order flow alerts (flow_alerts.py): big trades, stacked imbalances, delta, volume. If they fail to load, the
+        # server runs exactly as it does without them.
+        self.flow_alerts = None
+        try:
+            from .flow_alerts import FlowAlerts
+            self.flow_alerts = FlowAlerts(self)
+        except Exception as e:   # noqa: BLE001
+            log.error("order flow alerts not loaded (%s: %s): the app runs without them", type(e).__name__, e)
 
     # --- lifecycle -------------------------------------------------------------------------------
     def seed(self):
@@ -309,16 +396,25 @@ class Market:
         loops = [self._client_loop(), self._store_loop(), self._watchdog_loop(),
                  self._housekeeping_loop(), self.amt.loop(), self.daily.run(), self.symbols.run(),
                  self.calendar.run(), self.earnings.run(), self.backups.run(), self._prewarm(), self.watch_plugins(), self.upkeep.run(), self.updates.run(),
-                 self.close_fill.run()]
+                 self.close_fill.run(), self.index_alerts.run(now_ms), self.rolls.run(), self.roll_shift.run(), self.tpo_alerts.loop(),
+                 self.ibhist.run()]
         self.tasks = [asyncio.create_task(c) for c in loops]
+        if getattr(self, "headlines", None) is not None:
+            self.tasks.append(asyncio.create_task(self.headlines.run()))
+        if getattr(self, "jigsaw", None) is not None:
+            self.tasks.append(asyncio.create_task(self.jigsaw.run()))
         self.cleaning = asyncio.create_task(self._clean_up())   # in the background: the start never waits for it
         self.tasks.append(self.cleaning)
+        if self.flow_alerts is not None:
+            self.tasks.append(asyncio.create_task(self.flow_alerts.loop()))
         self._paused_notices(self.paused_at_start)   # (the alert list goes to each page as it connects)
         self.paused_at_start = []
         self.amt.ensure_alert_runners()
+        self.tpo_alerts.ensure()
         self.gaps.start()
         self.study_sources.ensure()
         self.ind_alerts.ensure()
+        _flow(self, "ensure")
         for feed in feeds:
             self._add_feed(feed)
         for cid, d in self.connections.instances():
@@ -498,6 +594,7 @@ class Market:
         NinjaTrader add-on forwards them and fills their history, and every open page hears."""
         if not added:
             return
+        self.ibhist.purge(set(added))   # a stock's IBKR minutes stored under one of their roots go first (MET, MetLife's)
         one_min = parse_spec("1m")
         self.instruments.update(added)   # in place: alerts, connections and the symbol list hold this same dict
         for sym, i in added.items():
@@ -523,9 +620,11 @@ class Market:
         # that whatever goes wrong there leaves it live. They send nothing until the fill of the stretch it was off is
         # done (gapfill.filling)
         self.amt.ensure_alert_runners()
+        self.tpo_alerts.ensure()
         self.gaps.start()
         self.study_sources.ensure()
         self.ind_alerts.ensure()
+        _flow(self, "ensure")
 
     def _paused_notices(self, paused: list[tuple]):
         """The notice for each (alert, root) _pause_shadowed paused: a future added live, or at the start."""
@@ -648,6 +747,7 @@ class Market:
         self.s = self.connections.effective()
         self.notifier.discord, self.notifier.ntfy = self.s.discord_webhook, self.s.ntfy_url
         self.notifier.extra = self.connections.extras()
+        self.notifier.private = self.connections.private_alert_ids(self.s)
         self.symbols.fred_key = self.s.fred_api_key
         self._owners_changed()
         if cid == "alpaca" or conn_defs.BY_ID.get(conn_defs.type_of(cid), {}).get("plugin") in ("quotes", "data"):
@@ -748,9 +848,12 @@ class Market:
                     client.queue_bars(sid, bars)
         self.study_sources.on_tick(tk)
         self.ind_alerts.on_tick(tk)
+        if getattr(self, "flow_alerts", None) is not None:   # every trade, late ones too: its bars need them (it never raises)
+            self.flow_alerts.on_tick(tk, live)
         if live:
             self.alerts.on_tick(tk)
             self.amt.on_live_tick(tk)
+            self.tpo_alerts.on_live_tick(tk)
             if tk.symbol in self.free_alerts.roots:   # a formula alert with this future in it
                 self.free_alerts.moved(f"{tk.symbol}1!", tk.ts)
         if len(self.tick_buf) % 20_000 == 0:   # a burst of trades: written every 20k, not only once a second
@@ -785,6 +888,7 @@ class Market:
             log.exception("%s settlement not worked out again", sym)
         self.vp.forget(sym)
         self.tpo.forget(sym)
+        self.tpo_alerts.history_changed(sym)   # its prior POC worked out again from the history as it is now
         dsma.forget(sym)
         htfema.forget(sym)
         self.gaps.forget(sym)
@@ -796,6 +900,7 @@ class Market:
         if any(k[0] == sym for k in self.ind_alerts.watches):
             self.ind_alerts.watches = {k: w for k, w in self.ind_alerts.watches.items() if k[0] != sym}
             self.ind_alerts.ensure()
+        _flow(self, "history_changed", sym, charts)
 
     def on_fill(self, f: dict):
         """One of your NinjaTrader fills: stored once, and shown on open charts and the journal."""
@@ -844,7 +949,9 @@ class Market:
             return
         self.contracts[symbol] = contract
         self.store.set_setting("contracts", self.contracts)
-        if old and old == noted == was:
+        renamed = bool(old) and old == noted == was
+        self._quotes_follow(symbol, contract, rolled=bool(old) and not renamed, renamed=renamed)
+        if renamed:
             log.info("%s: %s is now named %s (the same contract)", symbol, old, contract)
             return
         if old:
@@ -854,15 +961,90 @@ class Market:
             self.alerts.rolled(symbol)               # the jump to the new contract's first trade crosses nothing
             self.free_alerts.rolled(symbol)          # nor a formula's with it
             self.ind_alerts.rolled(symbol, now_ms())  # nor an indicator alert's, nor the AMT Toolkit's
+            _flow(self, "rolled", symbol, now_ms())  # nor an order flow alert: its bar, zones, session highs are of the old one
             self.amt.rolled(symbol)
+            self.tpo_alerts.rolled(symbol)           # nor the TPO Profile's prior POC alert
+            self.rolls.rolled(symbol, contract)      # a roll by volume confirmed here: done
+            self.roll_shift.rolled(symbol, old, contract)   # its charts offer to move the lines drawn before it
             asyncio.get_running_loop().create_task(self.notifier.send(
-                "Contract roll", f"{symbol} is now {contract} (was {old}). Earlier bars are not adjusted for the roll."))
+                "Contract roll", f"{symbol} is now {contract} (was {old}). Earlier bars are not adjusted for the roll."
+                + self.rolls.note(symbol, contract) + self.roll_shift.note(symbol)))
+
+    def _quotes_follow(self, root: str, contract: str, rolled: bool, renamed: bool = False):
+        """A chart future's contract changed (on_contract): its watchlist quote moves with it at once. Rolled, or a
+        quote shown of another month (one taken before the chart named its contract): that quote goes (a quote of no
+        price, naming the contract now charted, until one of it comes), so no change is ever worked out across two
+        contracts and any source quoting the new one takes the row at once. The same contract renamed keeps it.
+        NinjaTrader's Q lines go on with its old contract's last price and prior close until the new one's come
+        (nt_rolled), and the quote feeds move their own (chart_contract: IBKR asks for the new contract; Yahoo's next
+        round does)."""
+        key = f"{root}1!"
+        shown = self.quotes.get(key)
+        if shown is not None and (rolled or not renamed and shown.get("contract")
+                                  and not wl.same_contract(shown["contract"], contract)):
+            self.quotes[key] = {"s": key, "last": None, "prev": None, "chg": None, "pct": None, "vol": None, "ts": 0,
+                                "src": None, "rt": None, "contract": contract, "chart": contract}
+            self.quotes_dirty.add(key)
+            self.quote_from.pop(key, None)
+        self.quote_skipped.pop(key, None)
+        if rolled and root not in self.trade_owner:   # NinjaTrader charts it: its quote of the old contract
+            old = self.nt_last.pop(root, None)
+            tk = self.last_tick.get(root)
+            lasts = {x for x in ((old or (None,))[0], tk.price if tk else None) if x is not None}
+            if lasts or old and old[1] is not None:
+                self.nt_rolled[root] = {"last": lasts or None, "prev": old[1] if old else None}
+        for f in self.feed_objs:
+            if hasattr(f, "chart_contract"):
+                f.chart_contract(self, root)
+
+    def quote_month(self, root: str, source: str, named: str | None = None) -> str | None:
+        """The contract a quote of future `root` from `source` is of, when known. NinjaTrader's: for a future it charts
+        here, the one it forwards (its C line, the chart's); for one another feed charts, the one it quotes it on (its
+        C|..|quote); for one only listed, that (quote_contracts). The simulator's and the chart's own feed's: the chart's.
+        Any other source's: the month it named (IBKR's, Yahoo's for a contract it was asked for), else None."""
+        if source == "ninjatrader":
+            if root in self.instruments:
+                return self.nt_quoting.get(root) if root in self.trade_owner else self.contracts.get(root)
+            return self.quote_contracts.get(root)
+        if root in self.instruments and (source == "sim" or source == self.trade_owner.get(root)):
+            return self.contracts.get(root)
+        return named
+
+    def of_chart(self, root: str, source: str, contract: str | None) -> bool:
+        """Whether a quote of chart future `root` is of the contract it is charted on: the chart's own feed's always
+        (NinjaTrader's when it supplies it, the plugin's that does, the simulator's); another's only when the month it is
+        of is that one (a quote of a month its source does not name is not). Before the chart has named its contract (a
+        new install, its feed not connected yet) any source's is taken, as it can't be told."""
+        own = source == "sim" or source == self.trade_owner.get(root, "ninjatrader")
+        chart = self.contracts.get(root)
+        return own or not chart or wl.same_contract(contract, chart)
+
+    def nt_numbers_ok(self, root: str) -> bool:
+        """Whether NinjaTrader's numbers for `root` (its Q and S lines) are of the contract the watchlist shows for it:
+        not for a chart future another feed supplies that the add-on quotes on another month (its own roll dates), or
+        on one it has not named."""
+        return root not in self.instruments or self.of_chart(root, "ninjatrader", self.quote_month(root, "ninjatrader"))
+
+    def skipped_quotes(self, key: str, now: int | None = None) -> list[dict]:
+        """The sources whose quotes of chart future `key` were left out in the last 10 minutes as of no contract it is
+        charted on, best first: [{"src", "contract" (the month it was of, None: not named)}] (the details panel)."""
+        now = now_ms() if now is None else now
+        got = self.quote_skipped.get(key) or {}
+        return [{"src": src, "contract": c} for src, (c, at) in sorted(got.items(), key=lambda x: -QUOTE_RANK.get(x[0], 0))
+                if now - at < 600_000]
 
     def quote_contract(self, root: str, contract: str):
         """The contract NinjaTrader quotes `root` on, a future only listed (not charted here): the add-on's
         C|ROOT|contract|quote line, on each connect and when it first quotes it (add-on 22), and at a roll (any add-on).
         One other than the contract stored is a roll, seen even when NinjaTrader was closed at its roll date: the
-        settlements known are the old contract's, and the jump to the new one's quotes crosses no price alert."""
+        settlements known are the old contract's, and the jump to the new one's quotes crosses no price alert. A chart
+        future's (one another feed supplies, which the add-on quotes only): only kept, for its Q and S lines (its own
+        roll is the chart's)."""
+        if root in self.instruments:
+            if self.nt_quoting.get(root) != contract:
+                log.info("NinjaTrader quotes %s on %s (the chart's: %s)", root, contract, self.contracts.get(root))
+            self.nt_quoting[root] = contract
+            return
         old = self.quote_contracts.get(root)
         if old == contract:
             return
@@ -886,15 +1068,30 @@ class Market:
         return rank(held[0]) < rank(source)
 
     def on_quote(self, symbol: str, last: float | None, prev_close: float | None, volume: float | None = None,
-                 source: str = "ninjatrader", at: int | None = None):
+                 source: str = "ninjatrader", at: int | None = None, contract: str | None = None):
         """A watchlist quote. NinjaTrader's (live futures) beat IBKR's, which beat Yahoo's (can lag); a lower source
         fills in when the better one has been silent for QUOTE_HOLD_MS. `at`: the quote's own time, if it has one.
         `symbol` is its quote key (wl.quote_key: "ZS1!" the future, "ZS" the stock); a chart future's root ("ES", as
         the TCP lines and plugins name it) is its future's. A future's change is from its settlement; anything else's
-        from the quote's previous close, else the one known for its trading day (_close_for)."""
+        from the quote's previous close, else the one known for its trading day (_close_for). `contract`: the month a
+        future's quote is of, as its source names it (quote_month works out NinjaTrader's). A chart future's quote is
+        taken only of the contract it is charted on (of_chart): another month's, or one its source does not name, is
+        left out (quote_skipped), so the row, the details and the chart's header never show the spread between two
+        contracts. A future's quote carries the contract it is of ("contract"), a chart future's the chart's too."""
         if last is None or last != last:  # None or NaN
             return
         symbol = wl.quote_key(symbol, self.instruments)
+        root = wl.future_root(symbol)
+        charted = root is not None and root in self.instruments
+        if root is not None:
+            contract = self.quote_month(root, source, contract)
+            if charted and not self.of_chart(root, source, contract):
+                self.quote_skipped.setdefault(symbol, {})[source] = (contract, now_ms())
+                return
+            if charted and source == "ninjatrader" and root not in self.trade_owner:
+                last, prev_close = self._nt_numbers(root, last, prev_close)
+                if last is None:
+                    return
         if not self.quote_wanted(symbol, source):
             return
         now = now_ms()
@@ -910,7 +1107,6 @@ class Market:
         prev = prev_close if prev_close is not None and prev_close == prev_close else None
         if prev == 0 and source not in ("fred", "eia", "data"):   # a series' 0 is a value (FRED:USREC); a price's is none
             prev = None
-        root = wl.future_root(symbol)
         try:   # a future: from its latest settlement until the next one; a stock never from its root's (ZS from ZS1!'s)
             ref = self.settlements.reference(root, now) if root else None
         except Exception as e:   # not saved (a full disk): the feed's previous close, and the feed carries on
@@ -925,10 +1121,34 @@ class Market:
         self.quotes[symbol] = {"s": symbol, "last": last, "prev": prev, "chg": chg,
                                "pct": chg / abs(prev) * 100 if prev else None, "vol": vol, "ts": ts, "src": source,
                                "rt": self._rt(source, at, now), **({"settle_t": ref["t"]} if ref else {}),
-                               **({"dec": self.quote_dec[root]} if root in self.quote_dec else {})}
+                               **({"dec": self.quote_dec[root]} if root in self.quote_dec else {}),
+                               **({"contract": contract} if root and contract else {}),
+                               **({"chart": self.contracts.get(root)} if charted else {})}
         self.quotes_dirty.add(symbol)
+        self.quote_skipped.get(symbol, {}).pop(source, None)
         if symbol in self.free_alerts.keys:   # a price alert on it (or on a formula with it): checked as heard, not at
             self.free_alerts.moved(symbol, now)   # the quote's own time (a series' observation date, weeks old)
+
+    def _nt_numbers(self, root: str, last: float, prev_close: float | None) -> tuple:
+        """A Q line of a chart future NinjaTrader supplies: (last, prior close) as they count for the contract on now.
+        After a roll the add-on's Q lines carry the old contract's last price until the new one trades, and its prior
+        close until NinjaTrader has the new one's: a line still at the old last price is left out (None), and the old
+        prior close is none (the change is from the new contract's settlement, once known)."""
+        r, sent = self.nt_rolled.get(root), prev_close
+        if r is not None:
+            if r["last"] is not None:
+                if last in r["last"]:
+                    return None, None
+                r["last"] = None
+            if r["prev"] is not None and prev_close is not None:
+                if prev_close == r["prev"]:
+                    prev_close = None
+                else:
+                    r["prev"] = None
+            if r["last"] is None and r["prev"] is None:
+                del self.nt_rolled[root]
+        self.nt_last[root] = (last, sent)
+        return last, prev_close
 
     def _close_for(self, symbol: str, prev: float | None, ts: int) -> float | None:
         """The previous close a stock's, ETF's, index's, currency pair's or crypto's quote at `ts` is set against: its
@@ -1255,32 +1475,34 @@ class Market:
         alert's series: the days before its stored data from Yahoo's front-month bars, so it opens with years of
         history, not two weeks. The bars this app stored stay its own; the first one, a partial day, takes Yahoo's
         open, high, low and volume. Not on the simulator: its trades are invented, and real ones never mix in."""
-        from .feeds.yahoo import yahoo_symbol
         if spec.kind != "time" or not spec.cal or sr.rth_only or len(sr.bars) >= (sr.bars.maxlen or 0) or self.s.feed == "sim":
             return
         first = sr.bars[0].t if sr.bars else now_ms()
-        ticker = yahoo_symbol(symbol, None, True)
-        if now_ms() - first > SHORT_HISTORY_MS or not ticker or self.http is None:
+        if now_ms() - first > SHORT_HISTORY_MS:
             return
         try:
-            rows, _ = await self.ext._yahoo(ticker, "1D")
+            days = await self._older_rows(symbol, spec, sr.bars.maxlen)
         except Exception as e:   # never the chart's failure: it opens with what is stored
             log.info("older days for %s not read: %s", symbol, e if isinstance(e, ValueError) else type(e).__name__)
             return
+        if days is not None:
+            prepend_older(sr, days)
+
+    async def _older_rows(self, symbol: str, spec: BarSpec, maxlen: int) -> Series | None:
+        """_older_days' read: Yahoo's front-month daily bars of `symbol` as a daily series of `spec` (the last `maxlen`),
+        or None where a 1D chart takes none (the simulator, no Yahoo ticker, no network); raises when Yahoo doesn't
+        answer (the AMT Toolkit's daily bars say so: AmtHub._read_yahoo_days)."""
+        from .feeds.yahoo import yahoo_symbol
+        ticker = yahoo_symbol(symbol, None, True)
+        if self.s.feed == "sim" or not ticker or self.http is None:
+            return None
+        rows, _ = await self.ext._yahoo(ticker, "1D")
         inst = self.instruments[symbol]
-        days = make_series(spec, inst.tick_size, inst.decimals, sr.bars.maxlen, studies=False, group=inst.calendar)
+        days = make_series(spec, inst.tick_size, inst.decimals, maxlen, studies=False, group=inst.calendar)
         for r in rows:   # stamped at their session's 17:00 CT open, as this app's daily bars are (a halt's folded)
             days._bar(Bar(t=r["t"] + 12 * 3_600_000, o=inst.round(r["o"]), h=inst.round(r["h"]), l=inst.round(r["l"]),
                           c=inst.round(r["c"]), v=int(r.get("v") or 0)))
-        older = [b for b in days.bars if b.t < first]
-        same = next((b for b in days.bars if b.t == first), None)
-        if same is not None and sr.bars:
-            b0 = sr.bars[0]
-            b0.o, b0.h, b0.l, b0.v = same.o, max(b0.h, same.h), min(b0.l, same.l), max(b0.v, same.v)
-        older = older[-(sr.bars.maxlen - len(sr.bars)):]
-        for i, b in enumerate(reversed(older)):
-            b.seq = -1 - i   # before the stored bars' 1, 2, ...
-            sr.bars.appendleft(b)
+        return days
 
     async def _load(self, entry: SeriesEntry, spec: BarSpec, cutoff: int, split_t: int, key: tuple):
         t0 = time.perf_counter()
@@ -1378,6 +1600,7 @@ class Market:
             "update": self.updates.public(),
             "config": self.config_hash(),
             "holidays": self.holiday_hours(),
+            "tpo_alerts": self.tpo_alerts.shown(),   # each symbol's TPO prior POC alert, and the POC it watches
         }
 
     def holiday_hours(self) -> dict:
@@ -1398,23 +1621,52 @@ class Market:
                     f.watch_changed(self)
         self.study_sources.ensure()
         self.ind_alerts.ensure()
+        _flow(self, "ensure")
         self.free_alerts.recheck(fresh, now_ms())   # a new, edited or restarted one on the value shown now
         self.broadcast({"type": "alerts", "alerts": self.alerts.list()})
 
     def _alert_expired(self):
         self.ind_alerts.ensure()   # restarted, an indicator alert starts afresh: no crossing from while it was off
+        _flow(self, "ensure")
         self.broadcast({"type": "alerts", "alerts": self.alerts.list()})
 
     def _on_alert(self, ev: dict):
         log.info("ALERT %s", ev["message"])
+        self._ibkr_mark(ev)   # as it fires: the quote or trade it was checked on is the one recorded now
         a = self.alerts.alerts.get(ev["alert_id"])
         if a is not None and not a.enabled:   # fired and done (Only once): the same as an expired one
             self.ind_alerts.ensure()
+            _flow(self, "ensure")
         self.broadcast({"type": "alert", "event": ev})
         self.broadcast({"type": "alerts", "alerts": self.alerts.list()})
         asyncio.get_running_loop().create_task(self._deliver(ev))
 
+    def _ibkr_mark(self, ev: dict):
+        """An alert on Interactive Brokers data (ibkr_rule.alert_why) is marked so ("ibkr": why), for _deliver."""
+        if "ibkr" not in ev:
+            try:
+                why = ibkr_rule.alert_why(self, ev)
+            except Exception:   # noqa: BLE001  never into the trade path; and never to ntfy or a public channel on a doubt
+                log.exception("alert %s: its source not worked out; app notifications and private Discord only", ev.get("alert_id"))
+                why = "its source could not be worked out"
+            if why:
+                ev["ibkr"] = why
+
     async def _deliver(self, ev: dict):
+        """Every alert channel; an alert on Interactive Brokers data (ibkr_rule.py) the app notifications and the private
+        Discord alert channels only, its note saying where it went in plain words (or why nothing left the PC), shown
+        with the alert in the Alerts tab."""
+        self._ibkr_mark(ev)   # (gap, AMT and TPO alerts come here straight: a future's, by its trades' feed)
+        if ev.get("ibkr"):
+            took, failed = await self.notifier.send_private(f"{ev['symbol']} alert", ev["message"])
+            delivered = ",".join(dict.fromkeys(n.rsplit("-", 1)[0] for n in took))   # discord-2 is Discord
+            note = ibkr_rule.note(took, failed)
+            log.info("alert %s on %s (%s): %s", ev.get("alert_id") or ev.get("id"), ev["symbol"], ev["ibkr"], note)
+            ev["delivered"], ev["note"] = delivered, note
+            if ev["id"] is not None:
+                self.store.set_event_delivered(ev["id"], delivered, note)
+            self.broadcast({"type": "alert_sent", "id": ev["id"], "ts": ev["ts"], "delivered": delivered, "note": note})
+            return
         delivered = await self.notifier.send(f"{ev['symbol']} alert", ev["message"])
         if ev["id"] is not None:   # None: its event couldn't be written
             self.store.set_event_delivered(ev["id"], delivered)
@@ -1462,6 +1714,7 @@ class Market:
             ls = self.levels.get(sym)
             self.alerts.reset_levels(sym, old.get(sym), ls)
             self.broadcast({"type": "levels", "symbol": sym, "levels": ls.to_dict() if ls else None})
+            self.index_alerts.levels_changed()   # the converted lines too, as an index chart asks again
 
     async def _watchdog_loop(self):
         while True:
@@ -1554,7 +1807,9 @@ class Market:
             "levels": {s: ls.created or ls.date for s in self.instruments if (ls := self.levels.get(s))},
             "amt": self.amt.health(),
             "gaps": self.gaps.health(),
+            "tpo_alerts": self.tpo_alerts.health(),
             "close_fill": {**self.close_fill.stats, "waiting": len(self.close_fill.queue)},
+            "flow_alerts": f.health() if (f := getattr(self, "flow_alerts", None)) is not None else None,
         }
 
 

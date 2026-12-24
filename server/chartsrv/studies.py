@@ -1,5 +1,5 @@
-"""Studies computed on the server from every tick: session and RTH VWAP with standard deviation, and
-volume-at-price profiles per ETH (17:00 CT) and RTH session with POC and value area.
+"""Studies computed on the server from every tick: session, RTH, weekly, monthly, quarterly and yearly VWAP with
+standard deviation, and volume-at-price profiles per ETH (17:00 CT) and RTH session with POC and value area.
 
 Profiles are kept in whole ticks. History comes from raw ticks; for each minute with no ticks (backfilled 1m
 bars only) the bar's volume is spread evenly over its high-low range and the profile is marked approx."""
@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from .config import Instrument
 from .models import Tick
-from .sessions import SessionClock, next_session_start, previous_session_start, session_start, to_ct
+from .sessions import SessionClock, counts_toward, next_session_start, previous_session_start, session_start, to_ct
 from .store import connect
 
 VALUE_AREA = 0.70
@@ -78,6 +78,113 @@ class Vwap:
             return None
         m = self.pv / self.v
         return self.ref + m, math.sqrt(max(self.p2v / self.v - m * m, 0.0))
+
+    def seed(self, key, ref: float, v: float, pv: float, p2v: float):
+        """Starts it where its sums stand at some moment (relative to ref), as if every trade before had been added."""
+        self.key, self.ref, self.v, self.pv, self.p2v = key, ref, v, pv, p2v
+
+
+# ---- VWAPs that restart each week, month, quarter or year (TradingView's Anchor period, NinjaTrader's Reset interval)
+# A session belongs to the period of its trade date, the day it settles: the 17:00 CT open trades the next day, and a
+# holiday's short session that CME settles with the next trading day (MLK Day's, Thanksgiving's) counts toward that day,
+# as the app's daily, weekly and monthly bars count it (sessions.counts_toward). So a week starts at the Sunday 17:00 CT
+# open, and a month, quarter or year at the open of the first session that trades in it (August 2026 at Sunday August 2,
+# 17:00 CT; 2027 at Sunday January 3, 17:00, New Year's Day being closed).
+PERIODS = ("week", "month", "quarter", "year")
+
+
+def period_key(start_ms: int, kind: str, group: str | None = None) -> int:
+    """Which week, month, quarter or year the session opening at start_ms counts toward."""
+    trade = (to_ct(counts_toward(start_ms, group)) + timedelta(hours=7)).date()
+    if kind == "week":
+        return (trade.toordinal() - 1) // 7   # date(1, 1, 1) was a Monday: weeks from Monday
+    if kind == "month":
+        return trade.year * 12 + trade.month - 1
+    if kind == "quarter":
+        return trade.year * 4 + (trade.month - 1) // 3
+    return trade.year
+
+
+def period_start(start_ms: int, kind: str, group: str | None = None) -> int:
+    """The open of the first session of the period the session opening at start_ms is in."""
+    key, s = period_key(start_ms, kind, group), start_ms
+    for _ in range(400):   # a year holds about 255 sessions
+        prev = previous_session_start(s)
+        if prev >= s or period_key(prev, kind, group) != key:
+            break
+        s = prev
+    return s
+
+
+class PeriodSeeds:
+    """The week, month, quarter and year VWAPs of a series that starts inside their period (chart history, a replay, older
+    history, an alert's series): their sums where its history starts, from the period's stored 1-minute bars before
+    that, each bar's typical price times its volume, as the bars' own history adds them (Series.on_bar). As a series'
+    seeder (Series.seeder) it is called once, at its first trade's or stored minute's time: the minutes before that
+    minute. One per build: a build of several sessions (older tick charts, newest first) moves each period's sums from
+    one session's open to the next by that stretch only. db: an open connection, or the database's path (one is opened
+    for each seed: a seeder rides along to a worker process and back)."""
+
+    def __init__(self, db, symbol: str):
+        self.db, self.symbol = db, symbol
+        self.memo: dict[str, list] = {}   # kind -> [period start, its key, ref, sums up to, v, pv, p2v]
+
+    def __call__(self, series, ts: int):
+        self.seed(series, ts, ts // 60_000 * 60_000)
+
+    def seed(self, series, at: int, upto: int | None = None):
+        """Seeds `series`' period VWAPs with the stored minutes of their period (the one of the session holding `at`)
+        before `upto`, the open of that session if not given. A period starting there: left as it is."""
+        if not series.studies:
+            return
+        own = not isinstance(self.db, sqlite3.Connection)
+        db = connect(self.db, readonly=True) if own else self.db
+        try:
+            s = session_start(at)
+            bound = s if upto is None else upto
+            keys = series.period_keys(s)
+            for kind in PERIODS:
+                m = self.memo.get(kind)
+                if m is None or m[1] != keys[kind] or bound < m[0]:   # another period than the last seed's
+                    start = period_start(s, kind, series.group)
+                    if start >= bound:
+                        continue   # the period starts here: nothing before it
+                    r = db.execute("SELECT (h + l + c) / 3.0 FROM bars_1m WHERE symbol=? AND t>=? AND t<? ORDER BY t LIMIT 1",
+                                   (self.symbol, start, bound)).fetchone()
+                    if r is None:
+                        continue   # nothing stored in it before
+                    m = self.memo[kind] = [start, keys[kind], r[0], start, 0.0, 0.0, 0.0]
+                if m[0] >= bound:
+                    continue
+                if bound != m[3]:
+                    lo, hi, sign = (m[3], bound, 1) if bound > m[3] else (bound, m[3], -1)
+                    v, pv, p2v = db.execute(
+                        "SELECT COALESCE(SUM(v), 0), COALESCE(SUM(v * x), 0), COALESCE(SUM(v * x * x), 0) FROM "
+                        "(SELECT v, (h + l + c) / 3.0 - ? AS x FROM bars_1m WHERE symbol=? AND t>=? AND t<?)",
+                        (m[2], self.symbol, lo, hi)).fetchone()
+                    m[3:] = [bound, m[4] + sign * v, m[5] + sign * pv, m[6] + sign * p2v]
+                series.periods[kind].seed(keys[kind], m[2], max(m[4], 0.0), m[5], max(m[6], 0.0))
+        finally:
+            if own:
+                db.close()
+
+
+def seed_vwaps(db_path, series, symbol: str, since: int, seeds: PeriodSeeds | None = None):
+    """A series whose history starts at `since`: its VWAPs as if built from their starts. The week, month, quarter and
+    year VWAPs from their period's stored minutes up to the open of since's session (PeriodSeeds), then that session's
+    stored minutes before `since` into every VWAP (the session's included), so the first session's VWAP and bands count
+    from its 17:00 open as every other's do, without reading its trades."""
+    if not series.studies or not since:
+        return
+    db = seeds.db if seeds else connect(db_path, readonly=True)
+    try:
+        (seeds or PeriodSeeds(db, symbol)).seed(series, since)
+        for t, o, h, l, c, v in db.execute("SELECT t, o, h, l, c, v FROM bars_1m WHERE symbol=? AND t>=? AND t<? ORDER BY t",
+                                          (symbol, session_start(since), since)):
+            series.vwap_only_at(t, h, l, c, v)
+    finally:
+        if not seeds:
+            db.close()
 
 
 def value_area(vols: list[float], pct: float = VALUE_AREA) -> tuple[int, int, int]:

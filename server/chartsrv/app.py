@@ -8,6 +8,7 @@ import heapq
 import hmac
 import ipaddress
 import logging
+import math
 import os
 import re
 import secrets
@@ -28,11 +29,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette._utils import get_route_path   # the path the routes are found by (FastAPI's routing uses it too)
 from starlette.middleware.gzip import GZipMiddleware
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from . import auth
 from . import connections as conns
-from . import packages, sessions, setup, workers
+from . import ibkr_rule, packages, sessions, setup, workers
 from . import watchlists as wl
 from .alerts import EVERY_MIN_MAX, core_params
 from .config import INSTRUMENTS_SETTING, Instrument, clean_instruments, futures_catalog, instruments_file, \
@@ -44,6 +45,7 @@ from .feeds import sdk
 from .plugins import BUILTIN_DIR as BUILTIN_PLUGINS, Plugins
 from .sessions import previous_session_start, session_start
 from .store import Store
+from .study_alerts import VWAPS as study_vwaps
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)   # its INFO lines print request URLs: webhook secrets
@@ -501,13 +503,16 @@ IfThenRows = Literal["all"] | Annotated[list[tuple[_IfPrice, _IfPrice]], Field(m
 
 class AlertIn(BaseModel):
     symbol: str
-    kind: Literal["price", "level", "study", "ind", "ifthen"]
-    study: Literal["vwap", "rth_vwap", "poc", "vah", "val"] | None = None
-    band: int = Field(0, ge=-3, le=3)               # VWAP sigma band; 0 = the VWAP itself
+    kind: Literal["price", "level", "study", "ind", "ifthen", "lvidx", "flow"]
+    study: Literal["vwap", "rth_vwap", "vwap_week", "vwap_month", "vwap_quarter", "vwap_year", "poc", "vah", "val", "orng"] | None = None
+    line: dict | None = None                        # orng: an opening range's or session level's line (orng.clean)
+    band: float = Field(0, ge=-100, le=100, allow_inf_nan=False)   # VWAP band: its multiplier, signed; 0 = the VWAP itself
+    mode: Literal["sd", "pct"] = "sd"               # ...in standard deviations, or percent of the VWAP (the chart copy's)
     profile: Literal["eth", "rth"] = "eth"          # POC/VAH/VAL of the ETH (17:00) or RTH session
     which: Literal["current", "previous"] = "current"
     price: float | None = Field(None, allow_inf_nan=False, gt=-1e12, lt=1e12)
-    direction: Literal["cross", "above", "below", "gt", "lt", "enter", "exit"] = "cross"
+    # a channel: enter, exit; an indicator alert's also inside, outside
+    direction: Literal["cross", "above", "below", "gt", "lt", "enter", "exit", "inside", "outside"] = "cross"
     price2: float | None = Field(None, allow_inf_nan=False, gt=-1e12, lt=1e12)   # the channel's other edge (enter, exit)
     expires: int | None = Field(None, ge=0, le=4_102_444_800_000)   # epoch ms; the alert switches itself off then
     levels: list[str] | Literal["all"] = "all"
@@ -520,11 +525,16 @@ class AlertIn(BaseModel):
     every_min: StrictInt | None = Field(None, ge=0, le=EVERY_MIN_MAX)
     note: str = Field("", max_length=200)
     a: dict | None = None                           # indicator alerts: the series that crosses...
-    b: dict | None = None                           # ...the one it crosses: a series or {value}
+    b: dict | None = None                           # ...the one it crosses: a series or {value} (a channel's upper bound)
+    c: dict | None = None                           # ...a channel's lower bound (enter, exit, inside, outside)
     spec: str = "5m"                                # ...on these bars
     on: Literal["close", "bar"] = "close"           # ...checked on bar close, or intrabar once a bar
     rth: bool = False                               # ...regular-hours bars only, as an RTH chart
+    future: Literal["ES", "NQ"] | None = None       # lvidx (an index's ES levels on SPX lines): whose levels; None: the index's
+    prov: bool = True                               # ...the provisional lines before 08:31 CT too, as the chart draws them
+    flow: dict | None = None                        # what an order flow alert watches (flow_alerts.clean)
     replaces: int | None = Field(None, ge=1, le=2 ** 53)   # an edit: the alert this one takes the place of
+    ibkr: bool = False                              # a price alert set on a chart showing Interactive Brokers data
 
 
 class AlertPatch(BaseModel):
@@ -537,8 +547,17 @@ class AlertPatch(BaseModel):
     direction: Literal["cross", "above", "below", "gt", "lt", "enter", "exit"] | None = None
     expires: int | None = Field(None, ge=0, le=4_102_444_800_000)   # 0 = never
     tolerance_ticks: int | None = Field(None, ge=0, le=200)
-    rearm_ticks: int | None = Field(None, ge=1, le=2000)   # level, study and If/Then alerts: how far price goes to re-arm
+    rearm_ticks: int | None = Field(None, ge=1, le=2000)   # level, study, If/Then and zone alerts: how far price goes to re-arm
     rows: IfThenRows | None = None                  # If/Then alerts: the rows it watches (it takes a first look again)
+    ibkr: bool = False                              # moved on a chart showing Interactive Brokers data
+
+
+def _ibkr_price(m, sym: str, free: bool, said: bool) -> bool:
+    """A price alert (or an order flow alert near a price) set or moved now at a price that may be Interactive Brokers data
+    (ibkr_rule.py): the page says its chart shows some (its bars or volume profiles), or the server's own record does (the symbol's latest chart's bars,
+    its quote now; a future's trades). Kept with the alert (params "ibkr"): it then goes to the app notifications and
+    the private Discord channels only, wherever its quotes come from later."""
+    return said or bool(ibkr_rule.chart_why(m, sym) or (free and ibkr_rule.value_why(m, sym)))
 
 
 def _ifthen_rows(rows) -> str | list:
@@ -558,6 +577,8 @@ def _price_params(inst, price: float, direction: str, price2: float | None) -> d
     """inst None: a stock's, a series' or a formula's alert (free_alerts), its prices as given."""
     from .free_alerts import free_round
     rnd = inst.round if inst else free_round
+    if direction in ("inside", "outside"):
+        raise HTTPException(400, "inside and outside a channel are for indicator alerts: a price alert enters or exits one")
     params = {"price": rnd(price), "direction": direction}
     if direction in ("enter", "exit"):
         if price2 is None:
@@ -743,6 +764,17 @@ async def levels(symbol: str, until: int | None = None):
     return ls.to_dict()
 
 
+@app.get("/api/index_levels/{future}")
+async def index_levels(future: str, days: int = Query(10, ge=1, le=60), until: int | None = None):
+    """The ES levels on SPX study (NQ on NDX): each of the last `days` trading days' levels, its basis (fixed at 08:31
+    CT; provisional before) and the lines converted (index_levels.py). until: bar replay's clock."""
+    from . import index_levels as il
+    fut = future.upper()
+    if fut not in il.PAIRS:
+        raise HTTPException(404, f"no index for {future}: {', '.join(il.PAIRS)}")
+    return await il.answer(M(), fut, days, _until(until), now_ms())
+
+
 @app.get("/api/vp/{kind}")
 async def volume_profile(kind: str, symbol: str, key: str = "", have: str = "", s: str = "", until: int | None = None,
                          rid: str = "", rth: bool = False, tz: str = "", nodev: str = ""):
@@ -759,8 +791,14 @@ async def volume_profile(kind: str, symbol: str, key: str = "", have: str = "", 
     sym = symbol.upper()
     if kind not in KINDS:
         raise HTTPException(404, f"no volume profile {kind!r}")
-    if sym not in m.instruments:
-        raise HTTPException(404, f"unknown symbol {symbol}")
+    if sym not in m.instruments:   # a stock charted from IBKR: its history from there (ib_history.py)
+        from .ext import chart_symbol
+        try:
+            sym = chart_symbol(symbol, m.instruments, m.symbols.only_futures)
+        except ValueError:
+            raise HTTPException(404, f"unknown symbol {symbol}") from None
+        if not m.ibhist.can(sym):
+            raise HTTPException(404, f"no 1-minute bars of {sym} here")
     try:
         held = {int(x) for x in have.split(",")[:200] if x}
         lack = {int(x) for x in nodev.split(",")[:200] if x}
@@ -952,6 +990,55 @@ async def tpo_profile(request: Request, symbol: str, spec: str, rth: bool = Fals
         raise HTTPException(400, str(e))
     from .tpo_service import own_hours
     return await m.tpo.get(sym, minutes, own_hours(s, m.instruments[sym].rth), rth, _until(until))   # its own hours
+
+
+@app.get("/api/tpo/live")
+async def tpo_live(symbol: str, start: int = Query(ge=0, le=4_102_444_800_000), end: int = Query(ge=0, le=4_102_444_800_000),
+                   until: int | None = None):
+    """The developing TPO profile's high, low and stats now (a Tatanka Charts addition, for the stats under it and its
+    50% line): of the minutes from start to end, the window (win) /api/tpo's answer gave it. The chart asks every few
+    seconds between answers. until: bar replay's clock."""
+    from .tpo_service import LIVE_SPAN_MS
+    m = M()
+    sym = symbol.upper()
+    if sym not in m.instruments:
+        raise HTTPException(404, f"unknown symbol {symbol}")
+    if not 0 < end - start <= LIVE_SPAN_MS:
+        raise HTTPException(400, "start must be before end, at most 26 hours")
+    return await m.tpo.live(sym, start, end, _until(until))
+
+
+class TpoAlertsIn(BaseModel):   # strict: true or false, a whole number (set_alerts says what a chart must be: 400)
+    on: StrictBool
+    minutes: StrictInt | None = None   # the chart it is switched on from: its bars (a minute or hour chart, to 24 hours),
+    rth: StrictBool = False            # its hours (an RTH chart's: the regular hours only)...
+    set: dict | None = None            # ...and its TPO settings (each one checked): the alert is on the POC it draws
+
+
+@app.get("/api/tpo/alerts")
+async def tpo_alerts_info(symbol: str | None = None):
+    """The TPO Profile's prior POC alert of each instrument (a Tatanka Charts addition): its config (on, minutes, rth, set)
+    and, while on, the POC it watches (poc; from and to: its session's first and last bar close; next: when the target
+    next switches) or why none (why). ?symbol=NQ: NQ's only (an unknown one 404)."""
+    m = M()
+    alerts = m.tpo_alerts.shown()
+    sym = _alert_symbol(m, symbol)
+    return {"alerts": {k: v for k, v in alerts.items() if k == sym} if sym else alerts}
+
+
+@app.put("/api/tpo/alerts/{symbol}")
+async def tpo_alerts(symbol: str, body: TpoAlertsIn):
+    """The symbol's prior POC alert on or off; switched on, on the bars, hours and TPO settings of the chart sending it.
+    Every page hears it ("tpo_alerts")."""
+    m = M()
+    sym = symbol.upper()
+    if sym not in m.instruments:
+        raise HTTPException(404, f"unknown symbol {symbol}")
+    try:
+        m.tpo_alerts.set_alerts(sym, body.on, body.minutes, body.rth, body.set)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return m.tpo_alerts.shown().get(sym, {"on": False})
 
 
 @app.get("/api/older")
@@ -1320,48 +1407,86 @@ async def replay(symbol: str, spec: str, at: int, rth: bool = False):
 
 @app.get("/api/fills")
 async def fills(start: int = Query(ge=0, le=4_102_444_800_000), end: int = Query(ge=0, le=4_102_444_800_000),
-                symbol: str | None = None, account: str | None = None):
-    """Your NinjaTrader fills (read from the add-on; this app places no orders) for chart markers."""
+                symbol: str | None = None, account: str | None = None, on: str | None = None):
+    """Your fills for chart markers: NinjaTrader's, read from the add-on, and Jigsaw's, read from its logs (jigsaw.py); this
+    route places no orders. on: the chart they are for (a micro's on its full-size contract's): one of another contract
+    month than that chart's bars has `off` (roll_shift.other_month)."""
     m = M()
-    return {"fills": m.store.fills(start, end, symbol.upper() if symbol else None, account or None),
-            "accounts": m.store.fill_accounts()}
+    off = _other_month(on)
+
+    def work():
+        db = m.store.fills_db()
+        try:
+            return m.store.fills(start, end, symbol.upper() if symbol else None, account or None, db)
+        finally:
+            db.close()
+    out = await asyncio.to_thread(work)
+    for f in out:
+        if off is not None and off(f["contract"], f["ts"]):
+            f["off"] = True
+    return {"fills": out, "accounts": m.store.fill_accounts()}
+
+
+def _other_month(chart: str | None):
+    """Whether a fill (its contract, its time) is of another month than the bars of `chart` at that time; None: not asked."""
+    if not chart:
+        return None
+    from .roll_shift import other_month
+    m, sym = M(), chart.upper()
+    now, rolled = m.contracts.get(sym), m._rolled_at(sym)
+    return lambda contract, ts: other_month(contract, ts, now, rolled)
 
 
 @app.get("/api/journal")
 async def journal_get(start: int = Query(ge=0, le=4_102_444_800_000), end: int = Query(ge=0, le=4_102_444_800_000),
-                      account: str | None = None, symbol: str | None = None, excursions: bool = True, flat: bool = False):
+                      account: str | None = None, symbol: str | None = None, excursions: bool = True, flat: bool = False,
+                      source: Literal["live", "practice"] = "live", on: str | None = None):
     """Your trades from start to end (ms), flat to flat, with P&L, MAE/MFE (excursions=false: without, as the
     chart's lines need) and daily totals, and `open_since`: the entry of the oldest trade still open (null: none).
     flat=true: every position was flat at `start` (the chart asking again from there after a new fill). NinjaTrader's
-    own positions (add-on 13) put right a fill the app never got: from_position and unseen_exit on a trade."""
+    own positions (add-on 13) put right a fill the app never got: from_position and unseen_exit on a trade.
+    source=practice: the practice trades (bar replay) instead, by market time; those of days already seen only when
+    `account` names them (journal_report.practice_trades). on: as in /api/fills, a trade's `off` by its entry or exit."""
     from . import journal
     from .gapfill import ROLLED
-    from .store import connect
-    m = M()
+    m, off = M(), _other_month(on)
     sym = symbol.upper() if symbol else None
     ticks = {s: i.tick_size for s, i in m.instruments.items()}
     rolled = m.store.get_setting(ROLLED, {}) or {}   # each symbol's last contract roll
     rolled = rolled if isinstance(rolled, dict) else {}
 
+    accounts = m.store.fill_accounts()
+
     def work():   # in one thread on one connection: every open chart asks again on each new fill
-        db = connect(m.store.path, readonly=True)
-        db.row_factory = sqlite3.Row
+        db = m.store.fills_db()   # NinjaTrader's fills and Jigsaw's
         try:
             # a trade that began before `start` and closed inside it needs its earlier fills, back to where it was flat
             q = (start, end, sym, account or None)
-            fl, pos = (m.store.fills(*q, db=db), m.store.positions(*q, db=db)) if flat else m.store.from_flat(*q, db=db)
-            every = journal.trades(fl, pos)
+            if source == "practice":
+                from . import journal_report as jr
+                accounts[:] = jr.practice_accounts(db)
+                every = jr.practice_trades(jr.practice_rows(db, end, symbol=sym, account=account or None), seen=bool(account))
+            else:
+                fl, pos = (m.store.fills(*q, db=db), m.store.positions(*q, db=db)) if flat else m.store.from_flat(*q, db=db)
+                every = journal.trades(fl, pos)
             # in the range: closed in it, or still open at its end (held through it, however long ago it began)
             trs = [t for t in every if t["open"] or (t["exit_ts"] or t["entry_ts"]) >= start]
             if excursions:
                 for t in trs:
-                    if t["symbol"] in ticks:
+                    if source == "practice" and t["open"]:   # up to now they would show the market after the replay's clock
+                        t["mae"] = t["mfe"] = None
+                    elif t["symbol"] in ticks:
                         journal.excursions(m.store.path, t, ticks[t["symbol"]], db, end, int(rolled.get(t["symbol"], 0)))
             return trs, journal.stats(trs), min((t["entry_ts"] for t in every if t["open"]), default=None)
         finally:
             db.close()
     trs, stats, open_since = await asyncio.to_thread(work)
-    return {"trades": trs, "stats": stats, "open_since": open_since, "accounts": m.store.fill_accounts()}
+    for t in trs:   # the chart asks on every fill: not each trade's list of fills
+        del t["ids"], t["every"]
+        t.pop("last_ts", None)
+        if off is not None and (off(t["contract"], t["entry_ts"]) or t["exit_ts"] and off(t["contract"], t["exit_ts"])):
+            t["off"] = True
+    return {"trades": trs, "stats": stats, "open_since": open_since, "accounts": accounts}
 
 
 @app.get("/api/trades")
@@ -1398,9 +1523,10 @@ def _ifthen_symbol(symbol: str) -> str:
 async def ifthen_get(symbol: str, atr: int = 14, rth: bool = False, until: int | None = None):
     """The symbol's pasted If/Then block and the previous day's ATR(atr) for the Position colors and zones. rth: an
     RTH chart's, from its regular-hours days (NinjaTrader's daily series on the chart's template), as the Daily SMA.
-    until: bar replay's clock, the ATR as it stood then (the days before it). today: today's trade date had traded (by
-    then): the ATR is the last completed day's, else the day's before it."""
-    from . import ifthen
+    until: bar replay's clock, the ATR as it stood then (the days before it), and then: the block that stood then
+    (plan_history.as_of), what the replayed chart shows; rows stays the block saved now, the one the Plan tab edits.
+    today: today's trade date had traded (by then): the ATR is the last completed day's, else the day's before it."""
+    from . import ifthen, plan_history
     m = M()
     sym = _ifthen_symbol(symbol)
     if not 1 <= atr <= 500:
@@ -1431,7 +1557,8 @@ async def ifthen_get(symbol: str, atr: int = 14, rth: bool = False, until: int |
         hlc, today = await asyncio.to_thread(asof)
     block = m.store.get_setting("ifthen", {}).get(sym) or {}
     return {"version": ifthen.VERSION, "rows": block.get("rows", ""), "updated": block.get("updated"),
-            "atr": ifthen.previous_atr(hlc, atr, today), "today": today}
+            "atr": ifthen.previous_atr(hlc, atr, today), "today": today,
+            **({} if until is None else {"then": plan_history.as_of(m.store, sym, until)})}
 
 
 @app.put("/api/ifthen/{symbol}")
@@ -1606,6 +1733,128 @@ async def drawings_clear(symbol: str, group: str | None = None):
     return {"deleted": len(ids)}
 
 
+class RollShiftIn(BaseModel):
+    ids: list[str] = Field(max_length=1000)
+    method: Literal["full", "index"] = "full"
+    spread: float = Field(ge=-1e6, le=1e6, allow_inf_nan=False)
+    keep: StrictBool = True
+
+
+def _roll_root(m, symbol: str) -> tuple[str, list[str], Instrument]:
+    """A chart's future (its drawings' keys and instrument) for Roll shift: a future charted live here."""
+    sym = _drawing_symbol(symbol)
+    root = wl.future_root(sym) or sym
+    inst = m.instruments.get(root)
+    if inst is None:
+        raise HTTPException(404, f"{symbol} is not a future charted live here")
+    return root, _drawing_keys(m, root), inst
+
+
+def _roll_writers(m, keys: list[str], root: str):
+    """put(d) and delete(id) for Roll shift: as the drawings API writes them (alerts kept in step, charts told)."""
+    from . import drawings
+
+    def put(d: dict):
+        d = drawings.clean({k: d[k] for k in ("type", "pts", "style", "alert")}, d["id"])
+        m.store.put_drawing(_find_drawing(m, keys, d["id"])[0], d)
+        _sync_drawing_alert(m, keys, d, d["id"])
+        m.broadcast({"type": "drawing", "symbol": root, "drawing": d})
+
+    def delete(drawing_id: str):
+        for k in keys:
+            m.store.delete_drawing(k, drawing_id)
+        _sync_drawing_alert(m, keys, None, drawing_id)
+        m.broadcast({"type": "drawing_deleted", "symbol": root, "ids": [drawing_id]})
+    return put, delete
+
+
+@app.get("/api/roll-shift/{symbol}")
+async def roll_shift_get(symbol: str, method: Literal["full", "index"] = "full", spread: float | None = None):
+    """The future's last roll and the drawn lines it can move, with their prices after the move (by the spread given,
+    else the one found or typed before; none yet: no prices after). {"roll": null} for a future never rolled here."""
+    from . import roll_shift as rs
+    m = M()
+    root, keys, inst = _roll_root(m, symbol)
+    r = m.roll_shift.last(root)
+    if r is None:
+        return {"roll": None}
+    if rs.wants_spread(r):
+        m.roll_shift.ask(root)   # TWS asked again (it may have connected since): the dialog updates when it answers
+    if spread is not None and not (abs(spread) <= 1e6):
+        raise HTTPException(400, "the spread is a number")
+    use = spread if spread is not None else (r.get("moved") or {}).get("spread", r.get("spread"))
+    way = method if method == "full" or rs.index_way(r["from"], r["to"]) else "full"
+    return {"roll": r, "symbol": root, "label": {"from": rs.label(r["from"]), "to": rs.label(r["to"])},
+            "methods": ["full", "index"] if rs.index_way(r["from"], r["to"]) else ["full"], "method": way,
+            "spread": use, "tick": inst.tick_size,
+            "rows": rs.rows(_drawings_of(m, keys), r, way, use, inst.round)}
+
+
+@app.post("/api/roll-shift/{symbol}")
+async def roll_shift_apply(symbol: str, body: RollShiftIn):
+    """Moves the drawn lines asked for by the roll's spread (or the index way), keeping the old ones faded if asked."""
+    from . import drawings
+    from . import roll_shift as rs
+    m = M()
+    root, keys, inst = _roll_root(m, symbol)
+    if m.roll_shift.last(root) is None:
+        raise HTTPException(404, f"no roll recorded for {root}")
+    have = _drawings_of(m, keys)
+    was = (rs.record_of(m.store, root) or {}).get("spread")
+    if body.keep and len(have) + len(body.ids) > drawings.MAX_PER_SYMBOL:
+        raise HTTPException(400, f"keeping the old lines would pass {drawings.MAX_PER_SYMBOL} drawings on {root}")
+    put, delete = _roll_writers(m, keys, root)
+    try:
+        r = rs.apply(m.store, root, have, body.ids, body.method, inst.round(body.spread), body.keep, inst.round, put,
+                     delete)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    m.broadcast({"type": "roll_shift", "symbol": root})
+    if r.get("spread") != was:
+        m.roll_shift.spread_changed(root)   # the profiles and TPO that move the old contract's bars use it
+    return {"roll": r, "moved": len(r["moved"]["lines"]), "kept": len(r["moved"]["copies"])}
+
+
+@app.post("/api/roll-shift/{symbol}/undo")
+async def roll_shift_undo(symbol: str):
+    """The last move of the roll's lines undone: the lines back where they were, the old lines kept deleted."""
+    from . import roll_shift as rs
+    m = M()
+    root, keys, _ = _roll_root(m, symbol)
+    put, delete = _roll_writers(m, keys, root)
+    try:
+        r = rs.undo(m.store, root, _drawings_of(m, keys), put, delete)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    m.broadcast({"type": "roll_shift", "symbol": root})
+    return {"roll": r}
+
+
+class RollSkipIn(BaseModel):
+    spread: float | None = Field(default=None, ge=-1e6, le=1e6, allow_inf_nan=False)
+
+
+@app.post("/api/roll-shift/{symbol}/skip")
+async def roll_shift_skip(symbol: str, body: RollSkipIn | None = None):
+    """This roll's lines stay where they are: the charts stop offering to move them. A spread sent is kept for the
+    profiles and TPO that move the old contract's bars."""
+    from . import roll_shift as rs
+    m = M()
+    root, _, inst = _roll_root(m, symbol)
+    if m.roll_shift.last(root) is None:
+        raise HTTPException(404, f"no roll recorded for {root}")
+    was = (rs.record_of(m.store, root) or {}).get("spread")
+    spread = inst.round(body.spread) if body is not None and body.spread is not None else None
+    try:
+        r = rs.skip(m.store, root, spread)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    m.broadcast({"type": "roll_shift", "symbol": root})
+    if r.get("spread") != was:
+        m.roll_shift.spread_changed(root)
+    return {"roll": r}
+
+
 @app.get("/api/alerts")
 async def list_alerts():
     return M().alerts.list()
@@ -1625,37 +1874,68 @@ async def create_alert(a: AlertIn):
             sym = free_symbol(a.symbol, m.instruments, m.symbols.only_futures)
         except ValueError as e:
             raise HTTPException(400, f"unknown symbol {a.symbol}: {e}") from None
-        if a.kind != "price":
+        if a.kind not in ("price", "lvidx"):
             raise HTTPException(400, f"only price alerts run on {sym}: the others need a live future's trades")
-    if a.kind == "price":
+    if a.kind == "lvidx":   # an index chart's ES levels on SPX (NQ on NDX): its converted lines, on its quotes
+        from .index_levels import PAIRS, pair_of
+        fut = a.future or pair_of(sym)
+        if inst or fut is None or not pair_of(sym):
+            raise HTTPException(400, f"ES levels on SPX alerts are set on a chart of {' or '.join(p['index'] for p in PAIRS.values())}")
+        params = {"free": True, "future": fut, "tolerance_ticks": a.tolerance_ticks, "rearm_ticks": a.rearm_ticks,
+                  **({} if a.prov else {"prov": False})}
+        repeat = True if a.repeat is None else a.repeat
+    elif a.kind == "price":
         if a.price is None:
             raise HTTPException(400, "price alerts need a price")
         params = _price_params(inst, a.price, a.direction, a.price2)
         if not inst:
             params["free"] = True
+        if _ibkr_price(m, sym, not inst, a.ibkr) or (old is not None and old.params.get("ibkr")):
+            params["ibkr"] = True   # (an edit of one set so: its price may still be the one IBKR's data showed)
         repeat = bool(a.repeat)
     elif a.kind == "ind":
         from .ind_alerts import clean_params
         if a.rth and not inst.rth:
             raise HTTPException(400, f"{sym} has no RTH session configured")
         try:
-            params = clean_params(a.a, a.b, a.spec, a.on, a.direction if a.direction not in ("enter", "exit") else "?", a.rth)
+            params = clean_params(a.a, a.b, a.spec, a.on, a.direction, a.rth, a.c)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e)) from None
         repeat = bool(a.repeat)
     elif a.kind == "study":
         if a.study is None:
-            raise HTTPException(400, "study alerts need a study: vwap, rth_vwap, poc, vah or val")
+            raise HTTPException(400, "study alerts need a study: vwap, rth_vwap, vwap_week, vwap_month, vwap_quarter, "
+                                     "vwap_year, poc, vah, val or orng")
         if (a.study == "rth_vwap" or a.study in ("poc", "vah", "val") and a.profile == "rth") and not inst.rth:
             raise HTTPException(400, f"{sym} has no RTH session configured")
         params = {"study": a.study, "tolerance_ticks": a.tolerance_ticks, "rearm_ticks": a.rearm_ticks}
-        if a.study in ("vwap", "rth_vwap"):
-            params["band"] = a.band
+        if a.study in study_vwaps:
+            params["band"] = int(a.band) if a.band == int(a.band) else round(a.band, 4)   # 2, not 2.0: as saved before
+            if a.mode == "pct":
+                params["mode"] = "pct"
+        elif a.study == "orng":   # an opening range's line or a session level, on the chart's hours
+            from .orng import clean as orng_line
+            try:
+                params.update(orng_line(a.line, a.rth and bool(inst.rth)))
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
         else:
             params.update(profile=a.profile, which=a.which)
         repeat = True if a.repeat is None else a.repeat
     elif a.kind == "ifthen":   # the symbol's own plan, read as it is each time (none pasted yet: none fire until one is)
         params = {"rows": _ifthen_rows(a.rows), "tolerance_ticks": a.tolerance_ticks, "rearm_ticks": a.rearm_ticks}
+        repeat = True if a.repeat is None else a.repeat
+    elif a.kind == "flow":   # big trades, stacked imbalances, delta, volume: on every trade, as the chart draws them
+        if m.flow_alerts is None:
+            raise HTTPException(503, "Order flow alerts did not load: see the server log")
+        from .flow_alerts import clean
+        try:
+            params = clean(a.flow, inst, a.rearm_ticks)
+            m.flow_alerts.room(sym, a.replaces)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e)) from None
+        if "price" in params.get("near", {}) and (_ibkr_price(m, sym, False, a.ibkr) or (old is not None and old.params.get("ibkr"))):
+            params["ibkr"] = True   # the price it is asked for near, as a price alert's
         repeat = True if a.repeat is None else a.repeat
     else:
         params = {"levels": a.levels, "tolerance_ticks": a.tolerance_ticks, "rearm_ticks": a.rearm_ticks}
@@ -1895,12 +2175,14 @@ async def patch_alert(alert_id: int, p: AlertPatch):
         params.update(_price_params(m.instruments.get(a.symbol), p.price if p.price is not None else params["price"], d, price2))
         if d not in ("enter", "exit"):
             params.pop("price2", None)
+        if _ibkr_price(m, a.symbol, bool(params.get("free")), p.ibkr):   # moved on IBKR's data: kept so for good
+            params["ibkr"] = True
         fields.setdefault("enabled", True)
     if p.tolerance_ticks is not None and "tolerance_ticks" in params:
         params["tolerance_ticks"] = p.tolerance_ticks
     if p.rearm_ticks is not None:   # changed alone it re-arms nothing: one that just fired stays quiet (STEADY_PARAMS)
-        if a.kind not in ("level", "study", "ifthen"):
-            raise HTTPException(400, "only level, study and If/Then alerts re-arm by distance")
+        if a.kind not in ("level", "study", "ifthen", "lvidx") and not (a.kind == "flow" and "rearm_ticks" in a.params):
+            raise HTTPException(400, "only level, study, If/Then, ES levels on SPX and stacked zone alerts re-arm by distance")
         params["rearm_ticks"] = p.rearm_ticks
     if p.every_min is not None or p.repeat is not None:
         if a.kind == "line":   # the drawing has them (drawings.clean), saved there: the alert follows the line
@@ -2062,17 +2344,42 @@ class ChartPostIn(BaseModel):
     caption: str = Field("", max_length=1800)
     image: str = Field(..., max_length=12_000_000)   # a PNG, base64 (a data: URL is fine)
     channel: str = Field("discord_charts", max_length=40)   # which chart-post channel (discord_charts-2, ...)
+    # the chart's symbol and those compared on it, and whether the page sees Interactive Brokers data on it: a picture
+    # of IBKR's data goes to a private chart-post channel only (ibkr_rule.py)
+    symbols: list[Annotated[str, Field(max_length=200)]] = Field([], max_length=12)
+    ibkr: bool = False
 
 
 def _chart_channels(m) -> list[dict]:
-    return [{"id": c["id"], "name": c["name"] or ("Discord" if not c["extra"] else c["title"])} for c in m.connections.public(m)
-            if c["type"] == "discord_charts" and c["state"] != "off"]
+    """The chart-post channels that are set: {id, name, private} (Connections.private: a picture of Interactive Brokers
+    data may go there)."""
+    return [{"id": c["id"], "name": c["name"] or ("Discord" if not c["extra"] else c["title"]), "private": m.connections.private(c["id"], m.s)}
+            for c in m.connections.public(m) if c["type"] == "discord_charts" and c["state"] != "off"]
 
 
 @app.get("/api/share/channels")
 async def share_channels():
-    """The chart-post channels that are set: [{id, name}] (never their URLs)."""
-    return {"channels": _chart_channels(M())}
+    """The chart-post channels that are set: [{id, name, private}] (never their URLs); the futures whose trades come from
+    Interactive Brokers (their charts go to a private channel only: ibkr_rule.py), and what the button says on a chart
+    of IBKR data: with no private channel why it is off (ibkr_off), else where it posts (ibkr_note)."""
+    m = M()
+    return {"channels": _chart_channels(m), "ibkr_futures": sorted(s for s in m.instruments if ibkr_rule.trades(m, s)),
+            "ibkr_off": ibkr_rule.POST_OFF, "ibkr_note": ibkr_rule.POST_PRIVATE}
+
+
+def _chart_ibkr(m, symbols: list[str]) -> str:
+    """Why a chart of these symbols (the chart's, those compared on it) shows Interactive Brokers data, or ""."""
+    from .free_alerts import free_symbol
+    for raw in symbols:
+        names = {raw.strip().upper()}
+        try:
+            names.add(free_symbol(raw, m.instruments, m.symbols.only_futures))
+        except (ValueError, KeyError):
+            pass
+        for sym in names:
+            if sym and (why := ibkr_rule.chart_why(m, sym)):
+                return why
+    return ""
 
 
 @app.post("/api/share/discord")
@@ -2081,6 +2388,11 @@ async def share_discord(body: ChartPostIn):
     m = M()
     if conns.type_of(body.channel) != "discord_charts" or not m.connections.known(body.channel):
         raise HTTPException(400, "no such chart-post channel")
+    if not m.connections.private(body.channel, m.s):   # Interactive Brokers data: a private channel only (ibkr_rule.py)
+        why = "the page says so" if body.ibkr else _chart_ibkr(m, body.symbols)
+        if why:
+            log.info("Post to Discord refused (not a private channel): %s", why)
+            raise HTTPException(403, ibkr_rule.POST_REFUSED)
     url = m.connections.url(body.channel, m.s)
     if not url:
         raise HTTPException(400, "Set the webhook first: Connections > Discord: chart posts")
@@ -2270,7 +2582,11 @@ async def ws(sock: WebSocket):
     async def writer():
         while not client.closed:
             msg = await client.outbox.get()
-            await sock.send_json(msg)
+            if _feedlight is None:
+                await sock.send_json(msg)
+                continue
+            for text in _feedlight.pieces(m, client, msg):   # (the same; a chart's history in pieces, so that a weak line is not silent)
+                await sock.send_text(text)
         await sock.close()
 
     async def handle(msg: dict):
@@ -2288,6 +2604,8 @@ async def ws(sock: WebSocket):
                 m.set_tape(client, str(msg["symbol"]).upper() if msg.get("symbol") else None, int(msg.get("min", 1)))
             elif op == "amt_off":
                 m.amt.unsubscribe(client, int(msg["id"]))
+            elif op == "feed" and _feedlight is not None:   # the feed light (feedlight.py): is this connection alive, are trades arriving
+                _feedlight.ask(m, client, msg.get("n"))
         except (ValueError, KeyError, RuntimeError) as e:
             client.put({"type": "error", "op": op, "id": msg.get("id"), "message": str(e)})
         except Exception:
@@ -2331,6 +2649,96 @@ async def service_worker():
     if "sw" not in _BUILT:
         _BUILT["sw"] = re.sub(r"const CACHE = '[^']*';", f"const CACHE = 'charts-{WEB_VERSION}';", (settings.web_dir / "sw.js").read_text(encoding="utf-8"), count=1)
     return Response(_BUILT["sw"], media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+# The Journal's report, tags and notes (journal_report.py): its routes under /api/journal, behind the login like the rest. If
+# it fails to load, the app runs exactly as it does without it (the chart's own /api/journal stays).
+try:
+    from . import journal_report as _journal
+    _journal.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("the Journal's report not loaded (%s: %s): the app runs without it", type(_e).__name__, _e)
+@app.get("/api/range-profile")
+async def range_profile_drawing(symbol: str, start: float, end: float | None = None, layout: Literal["rows", "ticks"] = "rows",
+                                size: int = Query(200, ge=1, le=5000), va: float = Query(68, ge=1, le=100),
+                                method: Literal["tv", "least"] = "tv", data: Literal["auto", "bars"] = "auto", rth: bool = False,
+                                roll: bool = True, until: int | None = None, rid: str = "", spec: str = "", quick: bool = False,
+                                have: str = ""):
+    """A drawn range volume profile (range_vp.py): the rows, POC, VAH and VAL of exactly [start, end), epoch ms (a fraction
+    is a bar that shares its ms); no end: up to now; an end later than now: up to now, until it has passed.
+    layout and size: that many rows, or ticks per row. va, method: the value area's percent, and whether it stops before a
+    row that would pass it (tv) or takes it (least). data: auto counts the stored trades (a minute with none from its
+    1-minute bar) in up to 10 sessions, bars the 1-minute bars only. rth: an RTH chart's. roll: Shift at roll. until, rid:
+    bar replay's clock and chart. spec: a free-data chart's timeframe. quick: at once, from 1-minute bars (exact: false)
+    while the trades are not counted yet. have: the sig of the answer held, {"same": true} when it still is that."""
+    from .ext import SourceDown, chart_symbol
+    from .formula import is_formula
+    m = M()
+    if getattr(m, "range_vp", None) is None:
+        raise HTTPException(503, "range volume profiles are not loaded: the server's log says why")
+    if not math.isfinite(start) or end is not None and not math.isfinite(end) or max(abs(start), abs(end or 0)) >= 4e12:
+        raise HTTPException(400, "start and end are epoch ms")
+    if end is not None and end <= start:
+        raise HTTPException(400, "a range starts before it ends")
+    if (min(end, now_ms()) if end is not None else now_ms()) - start > 10 * 366 * DAY_MS:
+        raise HTTPException(400, "a range of at most 10 years")
+    sym = symbol.upper()
+    try:
+        if sym not in m.instruments:   # a free-data chart's: its own bars, or a stock's history from IBKR
+            if is_formula(symbol):
+                raise HTTPException(400, "no volume on this chart")
+            try:
+                sym = chart_symbol(symbol, m.instruments, m.symbols.only_futures)
+            except ValueError:
+                raise HTTPException(404, f"unknown symbol {symbol}") from None
+        return await m.range_vp.get(sym, start, end, layout == "rows", size, va, method == "least", data, rth, roll,
+                                    _until(until), rid[:40], spec[:12], quick, have[:40])
+    except SourceDown as e:   # the source didn't answer this time (as /api/ext/bars)
+        raise HTTPException(503, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+# Save data (CSV): the older bars and the fired-alert log its files read (export.py), behind the login like the rest. If it
+# fails to load, the app runs exactly as it does without it (the page saves what the chart has loaded).
+try:
+    from . import export as _export
+    _export.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("the CSV files' routes not loaded (%s: %s): the app runs without them", type(_e).__name__, _e)
+# News headlines (headlines.py): their routes under /api/headlines. If it fails to load, the app runs without them.
+try:
+    from . import headlines as _headlines
+    _headlines.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("Headlines' routes not loaded (%s: %s): the app runs without them", type(_e).__name__, _e)
+# Order flow alerts (flow_alerts.py): their routes under /api/flow, behind the login like the rest. If they fail to load,
+# the app runs exactly as it does without them.
+try:
+    from . import flow_alerts as _flow_alerts
+    _flow_alerts.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("order flow alerts' routes not loaded (%s: %s): the app runs without them", type(_e).__name__, _e)
+# Practice trading in bar replay (practice_service.py): its routes under /api/practice, behind the login like the rest. If it
+# fails to load, the app runs exactly as it does without it (the page hides its button).
+try:
+    from . import practice_service as _practice
+    _practice.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("practice trading's routes not loaded (%s: %s): the app runs without them", type(_e).__name__, _e)
+# The feed light (feedlight.py): whether trades are arriving, for the dot at the top right, behind the login like the rest.
+# If it fails to load, the app runs exactly as it does without it (the dot then says it does not know).
+_feedlight = None
+try:
+    from . import feedlight as _feedlight
+    _feedlight.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    _feedlight = None
+    log.error("the feed light not loaded (%s: %s): the app runs without it", type(_e).__name__, _e)
+# Trades placed in Jigsaw daytradr, from its logs (jigsaw.py): its card's routes. If they fail to load, the app runs without.
+try:
+    from . import jigsaw as _jigsaw
+    _jigsaw.install(app, M)
+except Exception as _e:   # noqa: BLE001
+    log.error("Jigsaw's routes not loaded (%s: %s): the app runs without them", type(_e).__name__, _e)
 
 
 class NoCacheStatic(StaticFiles):

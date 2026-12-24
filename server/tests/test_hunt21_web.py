@@ -253,7 +253,7 @@ def test_an_avwap_anchor_beyond_the_most_a_chart_holds_is_not_paged_back_to_on_e
     20-30 s each, to start at the first bar anyway. Now a time chart works out whether the bars reach it, and a tick
     chart that ran out of room once isn't sent back again."""
     block = _lines("  const backView = ", "  }")
-    js = AVWAP_JS.replace("/*APP*/", "\n".join(app_part(p) for p in ("specSeconds", "avwapFar", "avwapReach")))
+    js = AVWAP_JS.replace("/*APP*/", "\n".join(app_part(p) for p in ("specSeconds", "avwapFar", "avwapReach", "avwapMissed")))
     out = _node(js.replace("/*BLOCK*/", block))
     assert out == {"oneMinute90d": 0, "fiveMinute90d": 1, "viewOnly": [1, True], "tickFirst": 1, "tickAgain": 0, "oneMinute10d": 1}
 
@@ -295,7 +295,7 @@ def test_an_avwap_anchor_on_sparse_bars_is_tried_and_one_past_the_stored_history
     answer, the request failed or the anchor was reached (only the view to restore wasn't)."""
     block = _lines("  const backView = ", "  }")
     head = AVWAP_JS[:AVWAP_JS.index("const out = {};")]
-    js = head.replace("/*APP*/", "\n".join(app_part(p) for p in ("specSeconds", "avwapFar", "avwapReach"))) + AVWAP_MORE
+    js = head.replace("/*APP*/", "\n".join(app_part(p) for p in ("specSeconds", "avwapFar", "avwapReach", "avwapMissed"))) + AVWAP_MORE
     out = _node(js.replace("/*BLOCK*/", block))
     assert out == {"sparseSeconds": 1, "quietMinutes": 1, "historyEnded": [1, 0], "ntNoAnswer": [1, 1], "error": [1, 1],
                    "viewShort": [1, 1]}
@@ -509,7 +509,7 @@ def test_a_channel_on_a_symbol_with_no_tick_starts_under_the_value():
     """symTick() is 0 for a stock, series or formula that is not the chart's own, so the channel's lower bound started
     equal to the upper one and Create said "A channel needs two different prices". Now 20 steps of the value's 4th
     significant digit under it; a future keeps its 20 ticks."""
-    out = run_app(["CHANNEL", "freeOwn", "symTick", "symDec", "freeFmt", "fmtSym", "syncDlg"], """
+    out = run_app(["CHANNEL", "IND_CHANNEL", "freeOwn", "symTick", "symDec", "freeFmt", "fmtSym", "syncDlg"], """
 const els = {};
 const $ = (q) => (els[q] ||= { value: '', hidden: false, textContent: '', options: [] });
 const S = { symbol: 'ES', ext: null, instruments: { ES: { tick_size: 0.25, decimals: 2 } } }, dlg = { sym: 'ES', repeat: false };

@@ -4,12 +4,15 @@ One writer connection lives on the event loop. History loads open their own read
 worker thread; WAL mode lets them read while the writer commits. Once, the start's clean-up of the prints stamped
 over a weekend or a closed holiday writes on one of its own too, a slice at a time (drop_weekend_prints)."""
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
 
 from . import sessions
-from .models import Bar, Tick
+from .models import Bar, Marked, Tick
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ticks (
@@ -38,6 +41,11 @@ CREATE TABLE IF NOT EXISTS positions (
     account TEXT NOT NULL, contract TEXT NOT NULL, ts INTEGER NOT NULL, symbol TEXT NOT NULL, qty INTEGER NOT NULL,
     avg_price REAL NOT NULL, point_value REAL NOT NULL, PRIMARY KEY (account, contract, ts)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trade_notes (
+    source TEXT NOT NULL, account TEXT NOT NULL, key TEXT NOT NULL, contract TEXT NOT NULL, side INTEGER NOT NULL,
+    entry_ts INTEGER NOT NULL, ids TEXT NOT NULL, tags TEXT NOT NULL, note TEXT NOT NULL, updated INTEGER NOT NULL,
+    PRIMARY KEY (source, account, key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS drawings (
     symbol TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (symbol, id)
 ) WITHOUT ROWID;
@@ -49,7 +57,39 @@ CREATE TABLE IF NOT EXISTS alert_events (
     id INTEGER PRIMARY KEY, alert_id INTEGER, symbol TEXT, ts INTEGER, price REAL, message TEXT,
     delivered TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS catchup_rows (
+    tick INTEGER PRIMARY KEY, symbol TEXT NOT NULL, ts INTEGER NOT NULL, price REAL NOT NULL, size INTEGER NOT NULL,
+    at INTEGER NOT NULL, since INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_catchup_rows_sym_ts ON catchup_rows(symbol, ts);
+CREATE TABLE IF NOT EXISTS catchup_kept (
+    tick INTEGER NOT NULL, since INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tick, since)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS catchup_rows_gone AFTER DELETE ON ticks BEGIN
+    DELETE FROM catchup_rows WHERE tick = old.rowid;
+    DELETE FROM catchup_kept WHERE tick = old.rowid;
+END;
+CREATE TABLE IF NOT EXISTS catchup_spans (
+    symbol TEXT NOT NULL, since INTEGER NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL, cut INTEGER,
+    PRIMARY KEY (symbol, since)
+) WITHOUT ROWID;
 """
+# NinjaTrader's catch-up (gapfill.py, fix_catchup.py), in tables of their own beside ticks, which stays as it is: a
+# server before 26 writes it without a column list, and its ~130M rows are never rewritten. catchup_rows: each trade
+# stored from a T line marked with NinjaTrader's own time (`at`), by its ticks rowid (`tick`, the trade's only id),
+# with the symbol, time, price and size it was stored with (a tag counts only while its row still has them: a backup
+# of another time restored, a VACUUM's new rowids), and its catch-up (`since`: the highest rowid when its add-on
+# connection began; the rows stored before have rowids up to it). catchup_kept: a row kept for a copy taken out, by
+# that copy's catch-up (`since`) and mark: for that catch-up it stands for no other copy. Whatever deletes a trade
+# (retention, fix_roll, fix_catchup, the weekend clean-up, a server before 26 too) takes its tags with it (the
+# trigger), so none is left over for a rowid given again to another trade. catchup_spans: per catch-up (symbol,
+# `since`), the first and last time its tagged trades were stored at (`lo`, `hi`) and the stamp of its connection's
+# first live trade (`cut`: the gap's history is stored only before it): kept when its trades go, so a later look still
+# knows that burst had tags (fix_catchup). Market data: in no backup, never restored (backup.MARKET).
+CATCHUP_TABLES = ("catchup_rows", "catchup_kept", "catchup_spans")
+SPAN_UP = """INSERT INTO catchup_spans VALUES (?,?,?,?,?) ON CONFLICT(symbol, since) DO UPDATE SET lo=MIN(lo, excluded.lo),
+    hi=MAX(hi, excluded.hi), cut=COALESCE(MIN(cut, excluded.cut), cut, excluded.cut)"""
+
 
 UPSERT_BAR = """
 INSERT INTO bars_1m VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -71,6 +111,11 @@ def connect(path: Path, readonly=False) -> sqlite3.Connection:
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute("PRAGMA journal_size_limit=67108864")   # the write-ahead log cut back to 64 MB after a checkpoint
     return db
+
+
+def has_catchup(db: sqlite3.Connection) -> bool:
+    """The database has the catch-up tables: a server of 26 or later opened it."""
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catchup_kept'").fetchone() is not None
 
 
 DROP_BATCH = 5_000   # trades per slice of drop_weekend_prints: the server's writes wait for one at most
@@ -134,6 +179,18 @@ def drop_settlement_bars(path: Path) -> dict[str, int]:
         db.close()
 
 
+def accounts_in(db: sqlite3.Connection) -> list[str]:
+    """The accounts NinjaTrader reported. Each is looked up as the next after the one before (the tables begin with it):
+    all their rows are not read."""
+    out = set()
+    for t in ("fills", "positions"):
+        a = db.execute(f"SELECT MIN(account) FROM main.{t}").fetchone()[0]
+        while a is not None:
+            out.add(a)
+            a = db.execute(f"SELECT MIN(account) FROM main.{t} WHERE account>?", (a,)).fetchone()[0]
+    return sorted(out)
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -141,6 +198,14 @@ class Store:
         self.db = connect(self.path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        # an alert's note on where it went (ibkr_rule.py: Interactive Brokers data to the app notifications and private Discord), added
+        # to a database made before it had one
+        if "note" not in {r[1] for r in self.db.execute("PRAGMA table_info(alert_events)")}:
+            try:
+                with self.db:
+                    self.db.execute("ALTER TABLE alert_events ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+            except sqlite3.OperationalError as e:   # another program holds it (a tool beside the server): its next start
+                log.warning("alert notes not added to the database yet: %s", e)
 
     def close(self):
         self.db.close()
@@ -151,10 +216,33 @@ class Store:
 
     # --- market data ---------------------------------------------------------------------------
     def write(self, ticks: list[Tick], bars: list[tuple[str, Bar]]) -> None:
+        """Trades and 1-minute bars, in one transaction. A trade of a catch-up's marked line (models.Marked) is stored
+        as a catch-up row too (catchup_rows, by the rowid it got), its catch-up's span widened to it (catchup_spans)."""
         with self.db:
-            if ticks:
+            if ticks and not any(type(t) is Marked for t in ticks):
                 self.db.executemany("INSERT INTO ticks VALUES (?,?,?,?,?)",
                                     [(t.symbol, t.ts, t.price, t.size, t.side) for t in ticks])
+            elif ticks:   # a catch-up's trades among them: each stored as one (its rowid), in the order they came
+                plain = []
+                for t in ticks + [None]:
+                    if t is not None and type(t) is not Marked:
+                        plain.append((t.symbol, t.ts, t.price, t.size, t.side))
+                        continue
+                    if plain:
+                        self.db.executemany("INSERT INTO ticks VALUES (?,?,?,?,?)", plain)
+                        plain = []
+                    if t is not None:
+                        rowid = self.db.execute("INSERT INTO ticks VALUES (?,?,?,?,?)",
+                                                (t.symbol, t.ts, t.price, t.size, t.side)).lastrowid
+                        self.db.execute("INSERT OR REPLACE INTO catchup_rows VALUES (?,?,?,?,?,?,?)",
+                                        (rowid, t.symbol, t.ts, t.price, t.size, t.at, t.since))
+                spans: dict[tuple, list] = {}   # its catch-up's span, as stored: (symbol, since) -> [lo, hi, cut]
+                for t in ticks:
+                    if type(t) is Marked:
+                        x = spans.setdefault((t.symbol, t.since), [t.ts, t.ts, t.cut])
+                        x[0], x[1] = min(x[0], t.ts), max(x[1], t.ts)
+                        x[2] = t.cut if x[2] is None else x[2] if t.cut is None else min(x[2], t.cut)
+                self.db.executemany(SPAN_UP, [(sym, since, *x) for (sym, since), x in spans.items()])
             if bars:
                 self.db.executemany(UPSERT_BAR, [_bar_row(s, b) for s, b in bars])
 
@@ -310,9 +398,34 @@ class Store:
             q, args = q + " AND account=?", args + [account]
         return [dict(r) for r in (db or self.db).execute(q + " ORDER BY ts", args).fetchall()]
 
+    # another program's fills (jigsaw.py), each None without it:
+    fills_more = None    # adds them to a connection's `fills` and `positions`, as views
+    fills_names = None   # the accounts that adds, of those in both the name NinjaTrader has left out: {names}
+    fills_same = None    # what is in both programs, for the notes on trades (journal_notes.attach): asked on such a connection
+
+    def fills_db(self) -> sqlite3.Connection:
+        """A read-only connection for the Journal and the chart: its `fills` and `positions` are NinjaTrader's and what
+        fills_more adds to them. The store's own connection has NinjaTrader's alone."""
+        db = connect(self.path, readonly=True)
+        db.row_factory = sqlite3.Row
+        if self.fills_more is not None:
+            try:
+                self.fills_more(db)
+            except Exception:   # noqa: BLE001   half made: a new one, without
+                log.exception("fills of another program left out")
+                db.close()
+                db = connect(self.path, readonly=True)
+                db.row_factory = sqlite3.Row
+        return db
+
     def fill_accounts(self) -> list[str]:
-        return [r[0] for r in self.db.execute("SELECT account FROM fills UNION SELECT account FROM positions "
-                                              "ORDER BY account").fetchall()]
+        """The accounts with fills or positions, NinjaTrader's and another program's. (On the event loop: no views are made.)"""
+        names = set(accounts_in(self.db))
+        try:
+            return sorted(names | (self.fills_names(names) if self.fills_names is not None else set()))
+        except Exception:   # noqa: BLE001
+            log.exception("accounts of another program left out")
+            return sorted(names)
 
     def counts(self) -> dict:
         q = lambda sql: self.db.execute(sql).fetchone()[0]
@@ -373,9 +486,11 @@ class Store:
                 "INSERT INTO alert_events (alert_id, symbol, ts, price, message) VALUES (?,?,?,?,?)",
                 (ev.get("alert_id"), ev["symbol"], ev["ts"], ev.get("price"), ev["message"])).lastrowid
 
-    def set_event_delivered(self, event_id: int, delivered: str) -> None:
+    def set_event_delivered(self, event_id: int, delivered: str, note: str = "") -> None:
+        """The channels that took the alert ("discord,ntfy,app"), and a note on why it went where it did (or why
+        nothing left the PC), in plain words; "" when there is nothing to say."""
         with self.db:
-            self.db.execute("UPDATE alert_events SET delivered=? WHERE id=?", (delivered, event_id))
+            self.db.execute("UPDATE alert_events SET delivered=?, note=? WHERE id=?", (delivered, note, event_id))
 
     def list_drawings(self, symbol: str) -> list[dict]:
         return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM drawings WHERE symbol=?", (symbol,))]

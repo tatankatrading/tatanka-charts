@@ -94,7 +94,7 @@ def test_a_journal_trade_clicked_on_a_layouts_page_scrolls_the_active_chart_to_i
     the trade and does what a single chart does: scrolls to the entry's bar, or switches and scrolls once the bars
     are in (S.goTo, applyHistory)."""
     js = JOURNAL_JS.replace("/*APP*/", studies_part("barIndexTo") + "\n/*APP*/\n" + app_lines("if (TK_CELL !== null) {", "}"))
-    out = run_app(["journalShow", "goToTime"], js)
+    out = run_app(["fillSyms", "tradeChart", "journalShow", "goToTime"], js)
     assert out["same"] == {"ranges": [{"from": 10, "to": 110}], "switched": []}
     assert out["other"] == {"ranges": [], "switched": ["NQ"], "goTo": {"sym": "NQ", "ms": 1_700_000_000_000 + 20 * 60_000}}
     assert out["toasts"] == []
@@ -104,8 +104,8 @@ def test_a_journal_trade_clicked_on_a_layouts_page_scrolls_the_active_chart_to_i
 ALERT_JS = CLASSES_JS + """
 const els = {}, $ = (s) => (els[s] ||= { ...elOf(), value: '', focus() {}, select() {}, querySelectorAll: () => [] });
 const noop = () => {};
-const [closeCtx, toast, indDlgFill, setExp, syncDlg] = Array(5).fill(noop);
-const CHANNEL = new Set(['inside', 'outside']), dlg = {}, ax = { input: { toInput: () => '' }, short: 'CT' };
+const [closeCtx, toast, indDlgFill, setExp, syncDlg, vwDlgBands] = Array(6).fill(noop);
+const CHANNEL = new Set(['inside', 'outside']), dlg = {}, ax = { input: { toInput: () => '' }, short: 'CT' }, VW_STUDY_NAMES = {};
 const wlKey = (sym) => `${sym}1!`, indBase = (x) => x, snap = (p) => p, fmtSym = (sym, p) => p.toFixed(2);
 const symQuote = (sym) => S.quotes[wlKey(sym)];
 const S = { symbol: 'NQ', ext: null, lastBar: null, quotes: { 'NQ1!': { last: 25005.25 }, 'ES1!': { last: 6901.5 } }, instruments: { ES: {}, NQ: {} } };
@@ -155,9 +155,10 @@ const chart = {
   setCrosshairPosition: (price, time) => later.push({ time, point: { x: 1, y: yAt(price) }, seriesData: new Map([[candles, { close: price }]]) }),
   clearCrosshairPosition: () => {},
 };
+const pp = () => 0, ppTop = () => 0, ppSize = () => chart.paneSize(0);   // (the price pane at the top)
 const pointer = (y) => move({ time: T0, point: { x: 1, y }, seriesData: new Map([[candles, { close: 6800 }]]), sourceEvent: { clientX: 1, clientY: y } });
 const frame = () => { for (const p of later.splice(0)) move(p); };   // the library's next frame
-const timeOf = (b) => b.t, barIndexAt = () => 0, barAt = () => null, legend = noop, cellXhair = noop;
+const timeOf = (b) => b.t, barIndexAt = () => 0, barAt = () => null, legend = noop, cellXhair = noop, vpHover = noop;
 const location = { origin: 'http://x' }, document = { addEventListener() {} };
 const window = { addEventListener: (t, f) => { listeners[t] = f; }, parent: { postMessage() {} } };
 const TK_CELL = 0, TK_MULTI = false;

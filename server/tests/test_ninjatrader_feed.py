@@ -160,15 +160,17 @@ def test_contract_lines():
 
 
 def test_the_add_on_hears_the_chart_symbols():
-    """On connect the server lists the futures it charts (Connections > Instruments): the add-on forwards those."""
+    """On connect the server lists the futures it charts (Connections > Instruments): the add-on forwards those. Its
+    version comes first (25: what the add-on queued meanwhile waits for it, 26: a marked trade it took before the line
+    came; 24: a roll by volume it finds as the R lines come is asked about, never made)."""
     async def go():
         feed, m, server, port = await start()
         r, w = await send(port, "HELLO||1")
-        first = await asyncio.wait_for(r.readline(), 2)
+        first = [await asyncio.wait_for(r.readline(), 2) for _ in range(2)]
         w.close()
         server.close()
         return first
-    assert run(go()) == b"I|ES,CL\n"
+    assert run(go()) == [b"V|27\n", b"I|ES,CL\n"]
 
 
 def test_a_failed_database_write_keeps_the_connection():
@@ -189,3 +191,30 @@ def test_a_failed_database_write_keeps_the_connection():
         return feed, m, connected
     feed, m, connected = run(go())
     assert connected and [t.price for t, _ in m.ticks] == [6850.50] and feed.stats["bad_lines"] == 0
+
+
+def test_the_heartbeats_clock():
+    """The H line carries NinjaTrader's PC's clock: how far this server's is off it is kept for the feed light
+    (feedlight.py), and the gap fill hears it as before. One without a number does neither, and is no bad line."""
+    class Fill:
+        said = []
+
+        def heard(self, ts):
+            self.said.append(ts)
+
+    async def go():
+        feed, m, server, port = await start()
+        now = int(time.time() * 1000)
+        _, w = await send(port, "HELLO||1")
+        m.gapfill = Fill()   # (after the hello: it has nothing to ask the add-on for)
+        w.write(b"H|x\nH\n")
+        await asyncio.sleep(0.2)
+        assert "clock_ms" not in feed.stats
+        w.write(f"H|{now - 14_000}\n".encode())
+        await w.drain()
+        await asyncio.sleep(0.2)
+        w.close()
+        server.close()
+        return feed, now
+    feed, now = run(go())
+    assert 14_000 <= feed.stats["clock_ms"] < 16_000 and Fill.said == [now - 14_000] and feed.stats["bad_lines"] == 0

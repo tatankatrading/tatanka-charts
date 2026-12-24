@@ -8,7 +8,7 @@ const SS_TYPES = [['', 'All'], ['future', 'Futures'], ['stock', 'Stocks'], ['etf
 const SS_LABEL = { future: 'Futures', stock: 'Stock', fund: 'Fund', etf: 'ETF', index: 'Index', forex: 'Forex', crypto: 'Crypto', economic: 'FRED', data: 'Data' };
 
 // input: the text box; list: where results go; chips: where the type filters go (or null).
-// onPick(result): a result was clicked (Enter is the owner's: it calls pick()).
+// onPick(result): a result was clicked (Enter is the caller's: it calls pick()).
 function createSymbolSearch({ input, list, chips, api, onPick }) {
   const S = { type: '', results: [], at: -1, moved: false, seq: 0, timer: 0, q: null };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };

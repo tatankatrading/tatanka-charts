@@ -11,6 +11,16 @@ class Tick:
 
 
 @dataclass(slots=True)
+class Marked(Tick):
+    """A trade from a T line NinjaTrader's catch-up sent (its 7th field, add-on 23+): stored, it is a catch-up row
+    (store.py's catchup_rows), which fix_catchup tells from a real trade."""
+    at: int = 0      # NinjaTrader's own time for it (UTC ms): its copy in a gap fill's history has this time
+    since: int = 0   # its catch-up: the highest ticks rowid stored when the add-on's connection it came on began
+    cut: int | None = None   # the stamp of that connection's first live trade (gapfill.GapFill.cut): the gap fill's
+                             # history is stored only before it; None: not known
+
+
+@dataclass(slots=True)
 class Bar:
     t: int           # open time, epoch ms
     o: float
@@ -22,7 +32,8 @@ class Bar:
     sv: int = 0      # aggressive sell volume
     n: int = 0       # trade count
     seq: int = 0     # position in its series; the x value for tick, range and volume charts
-    st: list | None = None   # study values at the bar's last update: [vwap, sd, rth_vwap, rth_sd]
+    st: list | None = None   # study values at the bar's last update: [vwap, sd, rth_vwap, rth_sd, week_vwap, week_sd,
+                             # month_vwap, month_sd, quarter_vwap, quarter_sd, year_vwap, year_sd]
     pre: int = 0     # contracts traded in the millisecond it opened that went to the bars before it (tick, volume,
                      # range and Renko bars: one print or one sweep can finish several), so its footprint skips them
 
@@ -51,6 +62,8 @@ class Bar:
     def to_dict(self) -> dict:
         d = {"t": self.t, "o": self.o, "h": self.h, "l": self.l, "c": self.c,
              "v": self.v, "d": self.bv - self.sv, "seq": self.seq}
+        if self.v and not self.bv and not self.sv:   # no trade of it has a side (a backfilled minute): no delta, not one of 0
+            d["nd"] = 1
         if self.st is not None:
             d["st"] = self.st
         if self.pre:

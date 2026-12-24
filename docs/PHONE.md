@@ -66,6 +66,10 @@ right-click > Uninstall; Edge: **⋯ > Apps > Manage apps**).
 
 ### Stuck on "Loading the chart…" (red dot top right)
 
+The red square at the top right means that no prices come: the server does not answer, or NinjaTrader is gone or sends
+nothing. Tap it: the first line in Connections says which ([the dot](CONNECTIONS.md#the-dot)). With NinjaTrader at
+fault the chart is there with a grey last price; the steps below are for a chart that does not load.
+
 The app opens from the copy it keeps on the device, even when it can't reach the PC; after a few seconds the
 loading screen says which it is. If it says it can't reach the server:
 

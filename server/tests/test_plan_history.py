@@ -5,6 +5,7 @@ backup carrying it."""
 import sqlite3
 
 from fastapi.testclient import TestClient
+from test_hunt_web_chart import needs_node, run_app
 
 from chartsrv import backup, plan_history
 from chartsrv.indicators import IndicatorSettings
@@ -148,3 +149,75 @@ def test_a_backup_carries_the_history(tmp_path):
     finally:
         db.close()
     assert row and A.split("\n")[0] in row[0]
+
+
+def test_the_plan_that_stood_at_a_replay_clock(tmp_path):
+    s = store(tmp_path)
+    assert plan_history.as_of(s, "ES", 500) == {"rows": None, "saved": None, "next": None}
+    s.set_setting(plan_history.SETTING, {"ES": [{"rows": A, "saved": 100}, {"rows": B, "saved": 200}]})
+    s.set_setting("ifthen", {"ES": {"rows": C, "updated": 300}})   # the current block, never kept as a version
+    assert plan_history.as_of(s, "ES", 99) == {"rows": None, "saved": None, "next": 100}   # none from before: not the current one
+    assert plan_history.as_of(s, "ES", 100) == {"rows": A, "saved": 100, "next": 200}      # saved by then: that instant counts
+    assert plan_history.as_of(s, "ES", 199) == {"rows": A, "saved": 100, "next": 200}
+    assert plan_history.as_of(s, "ES", 250) == {"rows": B, "saved": 200, "next": 300}
+    assert plan_history.as_of(s, "ES", 300) == {"rows": C, "saved": 300, "next": None}
+    assert plan_history.as_of(s, "NQ", 300) == {"rows": None, "saved": None, "next": None}
+
+
+def test_a_replayed_chart_gets_its_days_plan_and_the_plan_tab_todays(tmp_path, monkeypatch, in_session):
+    """Bar replay asked for the plan as of its clock and got the one saved now, so a past day was replayed against
+    tonight's plan."""
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setenv("CHART_LEVELS_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("CHART_DB", str(tmp_path / "chart.db"))
+    monkeypatch.setenv("CHART_DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setenv("CHART_SIM_WARMUP_MIN", "20")
+    from chartsrv.app import M, app
+    with TestClient(app) as c:
+        now = c.put("/api/ifthen/ES", json={"rows": C}).json()["updated"]
+        day = 86_400_000
+        c.portal.call(M().store.set_setting, plan_history.SETTING, {"ES": [{"rows": A, "saved": now - 3 * day}, {"rows": B, "saved": now - day}, {"rows": C, "saved": now}]})
+        assert "then" not in c.get("/api/ifthen/ES").json()                        # live: as before
+        for at, then in ((now - 4 * day, {"rows": None, "saved": None, "next": now - 3 * day}),
+                         (now - 2 * day, {"rows": A, "saved": now - 3 * day, "next": now - day}),
+                         (now - day + 60_000, {"rows": B, "saved": now - day, "next": now})):
+            d = c.get(f"/api/ifthen/ES?until={at}").json()
+            assert d["then"] == then and d["rows"] == C and d["updated"] == now    # rows: the saved one, which the Plan tab edits
+
+
+PAGE_JS = r"""
+const A = 'U|10|11|a', B = 'D|20|21|b', NOW = 'P|30|31|now', asked = [];
+const versions = [[1000, A], [2000, B], [9000, NOW]];
+const S = { symbol: 'ES', instruments: { ES: {} }, ifSet: { AtrLength: 14 }, ifData: null, ifRows: [], rth: false, replay: null };
+const api = async (method, path) => {
+  const until = Number(new URLSearchParams(path.split('?')[1]).get('until')) || null;
+  asked.push(until);
+  const was = versions.filter(([t]) => t <= until).at(-1), next = versions.find(([t]) => t > until);
+  return { rows: NOW, updated: 9000, atr: 1, today: true, ...(until == null ? {} : { then: { rows: was?.[1] ?? null, saved: was?.[0] ?? null, next: next?.[0] ?? null } }) };
+};
+const indReady = () => true, biasParse = (t) => (t ? [t] : []), amtLayout = () => {}, ifPrim = { update() {} }, renderPlanIf = () => {};
+const renderIfInfo = () => {}, indDlg = { refresh() {} }, $ = () => ({}), tradeDate = () => 'one day', msToCtInput = (ms) => String(ms);
+/*APP*/
+(async () => {
+  const out = {}, show = () => [S.ifRows[0] ?? null, S.ifData.rows];
+  await ifRequest(); out.live = show();
+  S.replay = { at: 500 }; await ifRequest(); out.before = show();
+  S.replay = { at: 1500 }; await ifRequest(); out.first = show();
+  S.replay.at = 1999; out.stale = [ifStale()]; S.replay.at = 2000; out.stale.push(ifStale());   // the next version's time
+  await ifRequest(); out.second = show();
+  S.ifData = { ...S.ifData, rows: 'saved on another device', updated: 9500 }; ifTake(); out.broadcast = show();   // a save meanwhile
+  S.replay = null; ifTake(); out.back = show();
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@needs_node
+def test_the_page_draws_the_replays_plan_and_keeps_the_saved_one_to_edit():
+    now = "P|30|31|now"
+    out = run_app(["replayUntil", "ifThenOf", "ifBlock", "ifTake", "ifHeard", "ifStale", "ifRequest"], PAGE_JS)
+    assert out["live"] == [now, now]
+    assert out["before"] == [None, now]                 # none kept from before the clock: no plan drawn, never today's
+    assert out["first"] == ["U|10|11|a", now] and out["stale"] == [False, True] and out["second"] == ["D|20|21|b", now]
+    assert out["broadcast"] == ["D|20|21|b", "saved on another device"]
+    assert out["back"] == ["saved on another device"] * 2

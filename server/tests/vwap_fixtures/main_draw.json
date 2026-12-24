@@ -1,0 +1,594 @@
+{
+ "both_b1_b2": {
+  "st": {
+   "ve": true,
+   "vr": true,
+   "b1": true,
+   "b2": true,
+   "b3": false
+  },
+  "lines": {
+   "ve": {
+    "v": {
+     "color": "#b39ddb",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6800.5,
+      6801.25,
+      6802,
+      6802.5,
+      6803
+     ]
+    },
+    "u1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6801.75,
+      6802.75,
+      6804,
+      6804.75,
+      6805.5
+     ]
+    },
+    "l1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6799.25,
+      6799.75,
+      6800,
+      6800.25,
+      6800.5
+     ]
+    },
+    "u2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6803,
+      6804.25,
+      6806,
+      6807,
+      6808
+     ]
+    },
+    "l2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6798,
+      6798.25,
+      6798,
+      6798,
+      6798
+     ]
+    },
+    "u3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   },
+   "vr": {
+    "v": {
+     "color": "#4dd0e1",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6803,
+      6803.75,
+      6804.25
+     ]
+    },
+    "u1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6803.5,
+      6804.75,
+      6805.5
+     ]
+    },
+    "l1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6802.5,
+      6802.75,
+      6803
+     ]
+    },
+    "u2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6804,
+      6805.75,
+      6806.75
+     ]
+    },
+    "l2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6802,
+      6801.75,
+      6801.75
+     ]
+    },
+    "u3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   }
+  }
+ },
+ "session_b3": {
+  "st": {
+   "ve": true,
+   "vr": false,
+   "b1": false,
+   "b2": false,
+   "b3": true
+  },
+  "lines": {
+   "ve": {
+    "v": {
+     "color": "#b39ddb",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6800.5,
+      6801.25,
+      6802,
+      6802.5,
+      6803
+     ]
+    },
+    "u1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6804.25,
+      6805.75,
+      6808,
+      6809.25,
+      6810.5
+     ]
+    },
+    "l3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": true,
+     "points": [
+      6796.75,
+      6796.75,
+      6796,
+      6795.75,
+      6795.5
+     ]
+    }
+   },
+   "vr": {
+    "v": {
+     "color": "#4dd0e1",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   }
+  }
+ },
+ "rth_plain": {
+  "st": {
+   "ve": false,
+   "vr": true,
+   "b1": false,
+   "b2": false,
+   "b3": false
+  },
+  "lines": {
+   "ve": {
+    "v": {
+     "color": "#b39ddb",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   },
+   "vr": {
+    "v": {
+     "color": "#4dd0e1",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": true,
+     "points": [
+      null,
+      null,
+      6803,
+      6803.75,
+      6804.25
+     ]
+    },
+    "u1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   }
+  }
+ },
+ "off": {
+  "st": {
+   "ve": false,
+   "vr": false,
+   "b1": true,
+   "b2": false,
+   "b3": false
+  },
+  "lines": {
+   "ve": {
+    "v": {
+     "color": "#b39ddb",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#b39ddb87",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   },
+   "vr": {
+    "v": {
+     "color": "#4dd0e1",
+     "width": 2,
+     "style": 0,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l1": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l2": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "u3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    },
+    "l3": {
+     "color": "#4dd0e187",
+     "width": 1,
+     "style": 2,
+     "axis": false,
+     "visible": false,
+     "points": null
+    }
+   }
+  }
+ }
+}

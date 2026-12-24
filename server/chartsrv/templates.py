@@ -1,6 +1,6 @@
 """Saved templates, the same on every device: chart templates (the chart settings: colors, bars, scale), indicator
 templates (which studies and indicators are on, in what order), drawing style templates for each tool, and Tatanka
-indicator settings presets, as NinjaTrader's "Save as template". Kept in the settings table, so the daily backups
+and standard indicator settings presets (ind:ema, ind:pvp...), as NinjaTrader's "Save as template". Kept in the settings table, so the daily backups
 carry them. What a template holds is the browser's to apply; the server keeps it small and well-formed."""
 import json
 import re
@@ -12,7 +12,7 @@ STUDY_PARTS = ("studies", "inds", "layers")   # what moved from chart templates 
 NAME_RE = re.compile(r"^[^\x00-\x1f\x7f/\\]{1,40}$")
 MAX_PER_KIND = 50
 MAX_BYTES = 20_000
-MAX_KINDS = 40                # the drawing tools and Tatanka indicators that have any, with room to spare
+MAX_KINDS = 130               # the drawing tools, Tatanka and standard indicators (45) that have any, with room to spare
 MAX_TOTAL = 2_000_000         # all of them together: every page loads them all again on each change
 
 

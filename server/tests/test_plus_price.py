@@ -155,6 +155,7 @@ const held = [], L = { CrosshairMode: { Normal: 0, Magnet: 1, Hidden: 2, MagnetO
 const plusLook = () => ({ dpr: 1, h: 21, w: 66 }), plusLabel = () => {}, plusOff = () => {}, plusLater = () => {}, plusSizeNow = () => '';
 const chart = { paneSize: () => ({ width: 740, height: 600 }), priceScale: () => ({ width: () => 0 }), options: () => ({ crosshair: { mode: 0 } }),
   setCrosshairPosition: (price, t) => held.push([price, t]) };
+const pp = () => 0, ppTop = () => 0, ppSize = () => chart.paneSize(0);   // (the price pane at the top)
 const requestAnimationFrame = () => 1, timeOf = (b) => b.t;
 let plusHide = 0, plusTouch = false, ctxBeside = null, plusOver = true, plusOnTag = false, plusY = 199.7, plusBar = null, plusT = 5, plusSize = '', plusRaf = 1;
 /*APP*/
@@ -233,9 +234,10 @@ def _bars(n: int = 400) -> list:
 
 
 @contextlib.contextmanager
-def _sim_server(data: Path):
+def _sim_server(data: Path, env_over: dict | None = None):
     """A sim server on a free port over a fresh data dir: config/*.json copied in, the bars above in its database, the
-    setup guide marked done, no update check; only this server is stopped after."""
+    setup guide marked done, no update check; only this server is stopped after. env_over: settings of the test's own
+    (CHART_QUOTES_FEED=none: no invented quotes over the ones a page test sends itself)."""
     from chartsrv.store import Store
     for sub in ("config", "levels", "backups", "feeds"):
         (data / sub).mkdir(parents=True)
@@ -248,7 +250,7 @@ def _sim_server(data: Path):
     env.update({"CHART_DB": str(data / "chart.db"), "CHART_CONFIG_DIR": str(data / "config"), "CHART_FEED": "sim",
                 "CHART_QUOTES_FEED": "sim", "CHART_LEVELS_DIR": str(data / "levels"), "CHART_SIM_WARMUP_MIN": "1",
                 "CHART_SYMBOLS_ONLINE": "0", "CHART_RESTART_EXEC": "0", "CHART_DB_WATCH": "0", "CHART_UPDATE_REPO": "none",
-                "CHART_BACKUP_DIR": str(data / "backups"), "CHART_FEEDS_DIR": str(data / "feeds")})
+                "CHART_BACKUP_DIR": str(data / "backups"), "CHART_FEEDS_DIR": str(data / "feeds"), **(env_over or {})})
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]

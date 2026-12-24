@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .. import stopping
+from .. import exthours, stopping
 from .yahoo import yahoo_symbol
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,27 @@ def parse_snapshots(doc, volume: bool = False) -> dict[str, tuple]:
     return out
 
 
+def snapshot_closes(doc) -> dict[str, tuple[dict, float | None, int | None]]:
+    """{symbol: ({ET date: close} of its dailyBar and prevDailyBar, the latest trade's price, its time ms)}. Alpaca's
+    daily bars hold the regular session's trades only, the close its closing auction's print (as Alpaca's staff answer
+    it on their forum: pre- and post-market trades are in the minute bars, not the daily bar); AlpacaQuotes.check_daily
+    watches that this holds before the closes are used."""
+    snaps = doc.get("snapshots") if isinstance(doc, dict) and isinstance(doc.get("snapshots"), dict) else doc
+    out = {}
+    for sym, s in (snaps or {}).items() if isinstance(snaps, dict) else ():
+        if not isinstance(s, dict):
+            continue
+        closes = {}
+        for b in (s.get("prevDailyBar") or {}, s.get("dailyBar") or {}):
+            c, day = b.get("c"), _et_day(ts_ms(b.get("t")))
+            if day and isinstance(c, (int, float)) and not isinstance(c, bool) and c == c and c > 0:
+                closes[day] = float(c)
+        trade = s.get("latestTrade") or {}
+        p = trade.get("p")
+        out[sym] = (closes, float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) else None, ts_ms(trade.get("t")))
+    return out
+
+
 def stock_keys(market) -> list[str]:
     """The watchlist keys that are U.S. stock or ETF tickers (not futures, indices, currencies or crypto). A stock
     whose ticker is a futures root (ZS, Zscaler) is one: the future is keyed ZS1!."""
@@ -114,6 +135,29 @@ class AlpacaQuotes:
         self.transport = transport   # tests
         self.unknown: dict[str, float] = {}   # tickers Alpaca had nothing for -> when to ask again
         self.stats = {"ok": 0, "errors": 0, "symbols": 0, "last_msg_ms": None, "last_error": ""}
+        self.epoch = exthours.new_epoch()   # the polls' stream (exthours.note_trade): a new one after a failed poll
+        self.daily: dict[str, tuple] = {}   # symbol -> (session day, its daily close) seen settled after its close
+        self.daily_ext = False   # Alpaca's daily bars were seen following the after-hours trades: not taken as closes
+
+    def check_daily(self, sym: str, closes: dict, price, t, now: int) -> dict:
+        """The closes a snapshot gives (snapshot_closes), unless Alpaca's daily bars carry extended-hours trades after
+        all: a daily close that, ASK_AGAIN_S after the session's close, still moves, to the latest after-hours trade's
+        price, does. Then (logged once) none of its daily closes are taken: the polls' last regular-hours trade
+        (note_trade) and the previous close give them instead."""
+        kind, s = exthours.where(now)
+        if self.daily_ext:
+            return {}
+        h = exthours.hours(s)
+        c = closes.get(s)
+        if kind != "regular" and h and c is not None and now >= h[1] + exthours.ASK_AGAIN_S * 1000:
+            seen = self.daily.get(sym)
+            if seen and seen[0] == s and seen[1] != c and c == price and t and t > h[1]:
+                self.daily_ext = True
+                log.warning("Alpaca's daily bars follow the after-hours trades (%s): their closes are not taken as the "
+                            "regular close", sym)
+                return {}
+            self.daily[sym] = (s, c)
+        return closes
 
     def watch_changed(self, market):
         self.unknown.clear()
@@ -129,13 +173,17 @@ class AlpacaQuotes:
             if r.status_code in (401, 403):
                 raise PermissionError("Alpaca refused the keys" + (" (SIP needs a paid data plan)" if self.sip else ""))
             r.raise_for_status()
-            got = parse_snapshots(r.json(), volume=self.sip)
+            doc = r.json()
+            got, closes, ms = parse_snapshots(doc, volume=self.sip), snapshot_closes(doc), exthours.now_ms()
             for k in part:
                 q = got.get(k)
                 if q is None:
                     self.unknown[k] = now + UNKNOWN_RETRY_S
                     continue
+                if exthours.is_us_stock(k, market) and k in closes:
+                    exthours.of(market).source_closes(k, self.check_daily(k, *closes[k], ms))
                 market.on_quote(k, q[0], q[1], q[2], source="alpaca", at=q[3])
+                exthours.after(market, k, "alpaca", q[3], epoch=self.epoch)
                 n += 1
         return n
 
@@ -156,11 +204,13 @@ class AlpacaQuotes:
                 except PermissionError as e:
                     self.stats["errors"] += 1
                     self.stats["last_error"] = str(e)
+                    self.epoch = exthours.new_epoch()   # a gap in the polls: their last regular trade may not be the close
                     delay = 300
                     log.warning("%s; next try in %ds", e, delay)
                 except (httpx.HTTPError, ValueError) as e:   # never the request itself in the log: headers hold keys
                     self.stats["errors"] += 1
                     self.stats["last_error"] = type(e).__name__ + (f" {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else "")
+                    self.epoch = exthours.new_epoch()
                     delay = min(300, delay * 2)
                     log.warning("Alpaca quotes failed (%s); next try in %ds", self.stats["last_error"], delay)
                 await stopping.pause(delay)   # not after a stop the request swallowed (stopping.py)

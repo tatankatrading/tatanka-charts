@@ -80,6 +80,10 @@ public static class QuoteHarness
 		addon = new TatankaChartFeed();
 		Set("queue", new BlockingCollection<string>(new ConcurrentQueue<string>(), 200000));
 		Set("cts", new CancellationTokenSource());
+		// The test's server sends no V line: what was queued goes at once, as before add-on 25 (test_addon_marks: the wait)
+		System.Reflection.FieldInfo wait = typeof(TatankaChartFeed).GetField("VersionWaitMs",
+			System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+		if (wait != null) wait.SetValue(null, 0);
 		new Thread(() => Call("SendLoop")) { IsBackground = true }.Start();
 		Call("SetWatch", (object)new[] { args[1] });   // the server's W line: quoted from now
 		Raise(MarketDataType.LastClose, 110.25, 0);   // the prior session's close, as NinjaTrader gives it on subscribing

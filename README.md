@@ -1,7 +1,8 @@
 # Tatanka Charts
 
-Self-hosted charting server: live futures charts (time, tick, volume, range bars), daily levels, watchlists and
-server-side alerts, in a browser on desktop and phone. One user per install. Never places orders.
+Self-hosted charting server: live futures charts (time, tick, volume, range bars), daily levels, watchlists,
+server-side alerts, a trade journal and practice trading on past sessions, in a browser on desktop and phone. One user
+per install. Never places orders.
 
 ![Tatanka Charts: an ES chart with the AMT Toolkit, session volume profiles, VWAP and EMAs](docs/images/tatanka-charts.png)
 
@@ -104,8 +105,13 @@ the add-on changed). Each update also looks for trades a NinjaTrader started mid
 23, since its last look (the first time, the last 90 days), and asks before fixing any it finds
 ([CONNECTIONS.md](docs/CONNECTIONS.md), "Each trade once"). An update runs the update script it starts with, so a
 change to the script itself (as this look, new in v0.10) takes effect from the update after the one that brings it.
-Your own edits to its files (such as
-`config/holidays.json`) are put back on the new version; where the update changed the same lines (or removed the file),
+
+**From a version before this one (Dec 2026):** press F5 in NinjaTrader's NinjaScript Editor before the next contract
+roll (the old add-on could roll a week too early: [CONNECTIONS.md](docs/CONNECTIONS.md), "A wrong roll"), and alerts on
+Interactive Brokers data now go only to app notifications and to Discord channels you tick as private, no longer to
+ntfy.
+
+Your own edits to its files (such as `config/holidays.json`) are put back on the new version; where the update changed the same lines (or removed the file),
 its version is used and yours is kept (`git stash show -p` shows it).
 
 What happens by itself after that, or whenever something changes:
@@ -136,11 +142,11 @@ What happens by itself after that, or whenever something changes:
 | [Phone and PC app](docs/PHONE.md) | install it as an app on iPhone, Android, Windows or Mac (Edge, Chrome) over Tailscale; login |
 | [NinjaTrader](docs/NINJATRADER.md) | the add-on: install, gap fill, rollover |
 | [Data feeds](docs/FEEDS.md) | more brokers and data vendors, your own program, writing a feed plugin |
-| [Connections](docs/CONNECTIONS.md) | every feed, key and alert channel; instruments; backups |
-| [Charts](docs/CHARTS.md) | chart types and controls, studies, drawings, replay, footprint, big trades, your fills |
-| [Tatanka indicators](docs/INDICATORS.md) | AMT Toolkit, TPO, volume profiles, Gap Analysis, HTF EMA, Daily SMA, If/Then, Level Lines |
-| [Watchlists and symbols](docs/WATCHLIST.md) | watchlists, symbol search, free data (FRED, EIA, COT, calendar) |
-| [Alerts and Discord](docs/ALERTS.md) | alerts and where they go; posting charts to Discord |
+| [Connections](docs/CONNECTIONS.md) | every feed, key and alert channel; Jigsaw daytradr's trades; instruments; backups |
+| [Charts](docs/CHARTS.md) | chart types and controls, studies, drawings, replay, practice trading, the journal, footprint, big trades, your fills, saving data as CSV |
+| [Tatanka indicators](docs/INDICATORS.md) | AMT Toolkit, TPO, volume profiles, Gap Analysis, HTF EMA, Daily SMA, If/Then, Level Lines; the 45 standard indicators' settings, opening range and sessions, higher timeframes, ES levels on SPX |
+| [Watchlists and symbols](docs/WATCHLIST.md) | watchlists, pre-market and after hours, headlines, symbol search, free data (FRED, EIA, COT, calendar) |
+| [Alerts and Discord](docs/ALERTS.md) | alerts (price, lines, levels, indicators, order flow, words in headlines) and where they go; posting charts to Discord |
 | [Market data](docs/DATA.md) | backfill, Databento import, exchange holidays |
 | [Contributing](docs/CONTRIBUTING.md) | code layout, tests and checks, what is not built yet |
 

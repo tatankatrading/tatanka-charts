@@ -24,6 +24,7 @@ import pytest
 from chartsrv import sessions
 from chartsrv.feeds import ninjatrader
 from chartsrv.feeds.ninjatrader import NinjaTraderFeed
+from chartsrv.gapfill import TRIM
 from chartsrv.models import Bar, Tick
 
 from test_review_fixes import build_market
@@ -99,18 +100,23 @@ def prints(rng, n):
 
 
 def catch_up(exe, tmp_path, monkeypatch, order, answered, back=10 * MIN, flags=(), kind=None, daily=False):
-    """NinjaTrader starts 10 minutes (`back`) after the stored data stops; its catch-up is the last minute's 150 trades,
-    raised oldest first, its last trade first then oldest first, or newest first; its history holds them (or answers
-    Panic; `flags`: the harness's tape lines for no tick history, or trades failing); 5 live trades as it downloads, 5
-    after. `daily`: NinjaTrader's count of the day's contracts comes too (the add-on's volume check), the catch-up's
-    trades 20 times their size and the live ones 510 contracts each (5,100 in all: the check needs 5,000). Returns the
-    market, the lines the server got, its gap fill status for ES (its Z of `kind`), the stored trades, the tape's parts
-    (history only, catch-up, as sent, live) and the harness's output."""
+    """NinjaTrader starts 10 minutes (`back`) after the stored data stops (by the tape's clock: the last :30 of a minute,
+    0-60 s before the real one, so the catch-up straddles a minute the same way every run); its catch-up is the last
+    minute's 150 trades, raised oldest first, its last trade first then oldest first, or newest first; its history
+    holds them (or answers Panic; `flags`: the harness's tape lines for no tick history, or trades failing); 5 live
+    trades as it downloads, 5 after. `daily`: NinjaTrader's count of the day's contracts comes too (the add-on's volume
+    check), the catch-up's trades 20 times their size and the live ones 510 contracts each (5,100 in all: the check
+    needs 5,000). Returns the market, the lines the server got, its gap fill status for ES (its Z of `kind`), the stored
+    trades, the tape's parts (history only, catch-up, as sent, live) and the harness's output."""
     monkeypatch.setattr(sessions, "is_open", lambda ts, group=None: True)   # whatever time it is here
     monkeypatch.setenv("CHART_HISTORY_PREFILL_DAYS", "0")
     m, _ = build_market(tmp_path, monkeypatch, feed="ninjatrader")
     monkeypatch.setattr(m, "history_changed", lambda sym, charts=True: None)
-    now = int(time.time() * 1000)
+    # The tape's now, at :30 of a minute: the catch-up (2-60 s before it) is then ~half in the minute before the first
+    # live trade's (a whole one, the history's bar) and half in that one. At the real time, a start in a minute's first
+    # ~3 s put all of it in the first live trade's minute: none in a whole one (the "in both" check's 0, Nov 20).
+    real = int(time.time() * 1000)
+    now = real - (real - MIN // 2) % MIN
     t0 = now - back
     m.store.write([Tick("ES", t0, 7000.0, 1, 1)], [("ES", Bar(t=t0 // MIN * MIN, o=7000.0, h=7000.0, l=7000.0, c=7000.0,
                                                                v=1, bv=1, n=1))])
@@ -166,20 +172,23 @@ def catch_up(exe, tmp_path, monkeypatch, order, answered, back=10 * MIN, flags=(
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "failing"])
 @pytest.mark.parametrize("order", ["oldest", "last", "newest"])
 def test_ninjatraders_catch_up_is_stored_once(exe, tmp_path, monkeypatch, order, answered):
-    """Every trade once; the ones sent both ways at the history's (exchange) time with the live side; every 1-minute
-    bar its trades'. Before: the catch-up's trades older than the first one's second stored twice."""
+    """Every trade once but the marked run's outermost TRIM at each end (both copies of those stay); the ones sent both
+    ways at the history's (exchange) time with the live side; every 1-minute bar its trades'. Before: the catch-up's
+    trades older than the first one's second stored twice."""
     m, got, st, rows, hist, catch, sent, live, out = catch_up(exe, tmp_path, monkeypatch, order, answered)
     first_live = sent[0][0] // 1000 * 1000   # the add-on's firstLive: its history stops at that second
     marked = [x for x in sent if x[0] < first_live]   # older than the first one's second: sent with their own time
     assert sorted(int(x.split("|")[6]) for x in got if x.startswith("T|ES|") and len(x.split("|")) == 7) == sorted(x[0] for x in marked)
     both = marked if answered else []
+    twice = both[:TRIM] + both[-TRIM:] if both else []   # (the run's ends: both copies stay)
     want = [(7000.0, 1)] + [(px, size) for _, px, size, _ in (hist if answered else []) + catch] \
-        + [(px, size) for px, size, _ in live]
+        + [(px, size) for px, size, _ in live] + [(px, size) for _, px, size, _ in twice]
     assert len(rows) == len(want) and Counter((r[1], r[2]) for r in rows) == Counter(want)   # each trade once
     have = set(rows)
     assert all((t, px, size, 0) in have for t, px, size, _ in (hist if answered else []))   # the history's: its time
-    assert all((t, px, size, side) in have for t, px, size, side in both)   # sent both ways: the history's time, live side
-    assert st.get("copies", 0) == len(both) and (len(both) > 100) == (answered and order != "oldest")
+    kept = [x for x in both if x not in twice]
+    assert all((t, px, size, side) in have for t, px, size, side in kept)   # sent both ways: the history's time, live side
+    assert st.get("copies", 0) == len(kept) and (len(both) > 100) == (answered and order != "oldest")
     bars = {r[0]: tuple(r[1:]) for r in m.store.db.execute("SELECT t,o,h,l,c,v,bv,sv,n FROM bars_1m WHERE symbol='ES'")}
     built = {}
     for t, px, size, side in rows:   # every 1-minute bar: its stored trades, in time order
@@ -198,8 +207,10 @@ def test_after_a_mid_session_start_the_volume_check_still_counts_the_catch_up(ex
     trades stored twice. CONNECTIONS.md says so (round 3)."""
     m, got, st, rows, hist, catch, sent, live, out = catch_up(exe, tmp_path, monkeypatch, order, True, daily=True)
     first_live = sent[0][0] // 1000 * 1000
-    assert len(rows) == 1 + len(hist) + len(catch) + len(live)   # each trade once
-    assert st.get("copies", 0) == len([x for x in sent if x[0] < first_live]) and (st.get("copies", 0) > 100) == (order != "oldest")
+    marked = [x for x in sent if x[0] < first_live]
+    twice = 2 * TRIM if marked else 0   # (the run's ends: both copies stay)
+    assert len(rows) == 1 + len(hist) + len(catch) + len(live) + twice   # each trade once
+    assert st.get("copies", 0) == len(marked) - twice and (len(marked) > 100) == (order != "oldest")
     sent_n = sum(int(x.split("|")[4]) for x in got if x.startswith("T|ES|"))
     counted = sum(size for _, size, _ in live)
     caught = sum(x[2] for x in catch)
@@ -210,14 +221,16 @@ def test_after_a_mid_session_start_the_volume_check_still_counts_the_catch_up(ex
     assert printed[0].endswith("x): trades are not reaching the server one for one")
 
 
-def test_to_a_server_before_23_the_add_on_sends_no_mark(exe, tmp_path, monkeypatch):
+def test_to_a_server_before_23_the_add_on_sends_no_mark_and_the_catch_up_stays_twice(exe, tmp_path, monkeypatch):
     """A server whose V line says 22 (one before 23 sends none): it takes a T line of 6 fields only (a 7th makes the
-    line a bad one, the trade lost), so the add-on sends none, and the catch-up is stored twice, as before."""
+    line a bad one, the trade lost), so the add-on sends none. Unmarked, the catch-up is stored twice (an unmarked trade
+    is never taken out: nothing tells it from a real one), as before."""
     monkeypatch.setattr(ninjatrader, "ADDON_VERSION", 22)
     m, got, st, rows, hist, catch, sent, live, out = catch_up(exe, tmp_path, monkeypatch, "newest", True)
     assert all(len(x.split("|")) == 6 for x in got if x.startswith("T|")) and len([x for x in got if x.startswith("T|ES|")]) == 160
     both = [x for x in sent if x[0] < sent[0][0] // 1000 * 1000]
-    assert len(both) > 100 and len(rows) == 1 + len(hist) + len(catch) + len(live) + len(both) and st.get("copies", 0) == 0
+    assert len(both) > 100 and len(rows) == 1 + len(hist) + len(catch) + len(live) + len(both)
+    assert st.get("copies", 0) == 0
 
 
 @pytest.mark.parametrize("how", ["over-3-days", "no-tick-history", "trades-fail"])

@@ -103,7 +103,7 @@ def test_the_forming_bar_alone_gets_its_own_trades(app_client):
     with app_client(ticks) as c:
         r = c.post("/api/footprint", json={"symbol": "ES", "starts": [t1], "vols": [210], "pre": bars[1]["pre"], "end": t1 + 1})
         assert r.status_code == 200, r.text
-        assert r.json()["bars"] == [{"t": t1, "rows": [[24001, 0, 200], [24002, 10, 0]]}]
+        assert r.json()["bars"] == [{"t": t1, "rows": [[24001, 0, 200], [24002, 10, 0]], "dmin": 190, "dmax": 200}]
 
 
 @needs_node

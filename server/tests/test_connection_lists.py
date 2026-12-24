@@ -83,8 +83,8 @@ def test_lists_and_more_than_one_channel(tmp_path, monkeypatch):
         # chart posts: pick the channel
         c.put("/api/connections/discord_charts", json={"discord_charts_webhook": "https://discord.com/api/webhooks/9/posts"})
         c.post("/api/connections", json={"type": "discord_charts", "name": "Charts room", "discord_charts_webhook": POSTS2})
-        assert c.get("/api/share/channels").json() == {"channels": [{"id": "discord_charts", "name": "Discord"},
-                                                                    {"id": "discord_charts-2", "name": "Charts room"}]}
+        assert c.get("/api/share/channels").json()["channels"] == [{"id": "discord_charts", "name": "Discord", "private": False},
+                                                                   {"id": "discord_charts-2", "name": "Charts room", "private": False}]
         img = base64.b64encode(PNG).decode()
         assert c.post("/api/share/discord", json={"caption": "x", "image": img, "channel": "discord_charts-2"}).status_code == 200
         assert str(sent[-1].url) == POSTS2

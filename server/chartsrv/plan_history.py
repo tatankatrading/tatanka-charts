@@ -8,7 +8,7 @@ replaced is stored first, at its own save time, when the history doesn't have it
 existed still counts from when it was saved, saved again unchanged or not. Saving the same text again adds nothing.
 
 GET /api/ifthen/{symbol}/history?until= returns the versions saved by then (versions()), the current block too when
-the history has never seen it."""
+the history has never seen it. Bar replay draws the one that stood at its clock (as_of(): GET /api/ifthen's "then")."""
 SETTING = "ifthen_history"
 KEEP = 90
 
@@ -66,3 +66,13 @@ def versions(store, symbol: str, until: int | None = None) -> list[dict]:
     if until is not None:
         out = [v for v in out if v["saved"] <= until]
     return out
+
+
+def as_of(store, symbol: str, clock: int) -> dict:
+    """The plan a chart showed at `clock` (epoch ms), for bar replay: {"rows", "saved"} of the last version saved by
+    then, both None when none is kept from before it (never the current one in its place); "next": when the one after it
+    was saved, None when it is the newest."""
+    every = versions(store, symbol)
+    was = [v for v in every if v["saved"] <= clock]
+    return {"rows": was[-1]["rows"] if was else None, "saved": was[-1]["saved"] if was else None,
+            "next": every[len(was)]["saved"] if len(was) < len(every) else None}

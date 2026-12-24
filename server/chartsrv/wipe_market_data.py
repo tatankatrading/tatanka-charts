@@ -1,6 +1,6 @@
-"""Deletes the stored market data (trades, 1-minute bars, and the session profiles and settlements worked out from
-them, and the values the stock and formula alerts last checked) and keeps everything else: alerts and their history,
-drawings and settings. For switching from the dev sim feed to a real one: the sim's random-walk bars sit at
+"""Deletes the stored market data (trades, 1-minute bars, and the session profiles, settlements and order flow alerts'
+marks on the chart worked out from them, and the values the stock and formula alerts last checked) and keeps everything
+else: alerts and their history, drawings and settings. For switching from the dev sim feed to a real one: the sim's random-walk bars sit at
 real-looking prices and would mix with real data in charts and studies, and its alerts' last values, made up the same
 way, would fire them on the first real quote.
 
@@ -22,7 +22,7 @@ from pathlib import Path
 from .config import load_settings
 from .free_alerts import FREE_LAST
 from .settlement import SAVED
-from .store import connect
+from .store import CATCHUP_TABLES, connect
 
 
 def summary(db: sqlite3.Connection) -> list[tuple]:
@@ -65,8 +65,20 @@ def wipe(path: Path, yes: bool, out=print) -> Path | None:
         dst.close()
         out(f"backup: {backup} ({backup.stat().st_size:,} bytes)")
         with db:
-            db.execute("DELETE FROM ticks")
             db.execute("DELETE FROM bars_1m")
+            # the catch-up's tags go with the trades (store.py), all at once: its trigger dropped for the DELETE and
+            # made again (in this transaction), or SQLite would delete the trades a row at a time (minutes, and a
+            # write-ahead log of gigabytes, for a large database) instead of emptying the table
+            trigger = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='catchup_rows_gone'").fetchone()
+            if trigger:
+                db.execute("DROP TRIGGER catchup_rows_gone")
+            db.execute("DELETE FROM ticks")
+            # (a stock's history from IBKR: ib_history.py; the tags of the order flow alerts fired on them: flow_alerts.py)
+            for t in (*CATCHUP_TABLES, "bars_source", "bars_coarse", "flow_hits"):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone():
+                    db.execute(f"DELETE FROM {t}")
+            if trigger:
+                db.execute(trigger[0])
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vp_cache'").fetchone():
                 db.execute("DELETE FROM vp_cache")   # session profiles built from those trades
             got = db.execute("SELECT value FROM settings WHERE key=?", (SAVED,)).fetchone() if "settings" in before else None

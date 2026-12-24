@@ -12,11 +12,11 @@ from chartsrv import replay, sessions, vp
 from chartsrv.bars import make_series, parse_spec
 from chartsrv.config import Instrument
 from chartsrv.indicators import defaults
-from chartsrv.market import build_history
+from chartsrv.workers import build_series
 from chartsrv.models import Bar, Tick
 from chartsrv.sessions import CT
 from chartsrv.store import Store
-from chartsrv.studies import RthClock
+from chartsrv.studies import PERIODS, RthClock
 from chartsrv.vp_service import MinuteState, VpService, build_minutes, trading_day
 from test_hunt_web_chart import WEB, needs_node, run_app
 
@@ -51,7 +51,7 @@ def ticks(start, end, every=20_000, seed=2):
 
 def built(path, spec, cutoff, split, now, maxlen=3000, **kw):
     s = make_series(parse_spec(spec), 0.25, 2, maxlen, RTH, group="equity", **kw)
-    build_history(path, s, "ES", parse_spec(spec), cutoff, split, now)
+    build_series(path, s, "ES", parse_spec(spec), cutoff, split, now)   # as a chart's and an alert's history is built
     return s
 
 
@@ -119,7 +119,7 @@ def test_seconds_chart_session_vwap_counts_from_its_open(tmp_path):
     store.write([Tick("ES", t + 30_000, p, 10, 1) for t, p in src], [])
     cutoff = store.max_tick_rowid()
     alert = built(store.path, "1m", cutoff, now, now)
-    want = [*alert.vwap.value(), *alert.vwap_rth.value()]
+    want = [*alert.vwap.value(), *alert.vwap_rth.value(), *(x for k in PERIODS for x in alert.periods[k].value())]
     for spec, rth_only in (("1s", False), ("5s", False), ("15s", False), ("5s", True)):
         chart = built(store.path, spec, cutoff, now, now, rth_only=rth_only)
         assert chart.bars[0].t > sessions.session_start(now)   # trades from inside today's session
@@ -170,8 +170,13 @@ STUDIES = (WEB / "studies.js").read_text()
 
 
 def studies_part(name: str) -> str:
-    start = STUDIES.index(f"function {name}(")
-    return STUDIES[start:STUDIES.index("\n}\n", start) + 3]
+    """One top-level function, class or one-line const of web/studies.js as written there."""
+    head = next(h for h in (f"function {name}(", f"class {name} ", f"const {name} = ") if f"\n{h}" in STUDIES)
+    start = STUDIES.index(f"\n{head}") + 1
+    return STUDIES[start:STUDIES.index(";\n", start) + 2 if head.startswith("const") else STUDIES.index("\n}\n", start) + 3]
+
+
+AVWAP_PARTS = ("barIndexFrom", "barIndexTo", "AV_SOURCES", "AnchoredVwapRun", "anchoredStart", "anchoredVwap")
 
 
 AVWAP_JS = """
@@ -186,17 +191,12 @@ const anchor = ct('2026-10-28T10:05:00');   // set on a 5-minute chart
 const at = (b) => b.t, show = (t) => (t == null ? null : new Date(t - 5 * H).toISOString().slice(5, 16));
 const from = (bars, a, p) => { const out = anchoredVwap(bars, a, at, p); return out.length ? show(out[0].time) : null; };
 // the app's own call: the chart's bar length
-const store = {}, local = { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v; } };
-let drawn = null;
-const avwap = { setData: (d) => { drawn = d; }, applyOptions() {} }, timeOf = at;
-const ax = { full: { format: () => '' } }, zs = () => '', $ = () => ({});
 const S = { symbol: 'ES' };
 /*APP*/
 const app = (spec, kind, bars, a) => {
   Object.assign(S, { spec, kind, bars });
-  store['anchor:ES'] = String(a);
-  drawAvwap();
-  return drawn.length ? show(drawn[0].time) : null;
+  const i = anchoredStart(bars, a, avwapPeriod());
+  return i < 0 ? null : show(bars[i].t);
 };
 console.log(JSON.stringify({
   h1: from(hours, anchor, H), d1: from(days, anchor, 24 * H),
@@ -211,8 +211,8 @@ console.log(JSON.stringify({
 
 @needs_node
 def test_anchored_vwap_on_a_longer_timeframe_starts_at_the_bar_holding_the_anchor():
-    js = AVWAP_JS.replace("/*STUDIES*/", "\n".join(studies_part(n) for n in ("barIndexFrom", "barIndexTo", "anchoredVwap")))
-    out = run_app(["isTime", "specSeconds", "daysSpec", "anchorKey", "anchorMs", "drawAvwap"], js)
+    js = AVWAP_JS.replace("/*STUDIES*/", "\n".join(studies_part(n) for n in AVWAP_PARTS))
+    out = run_app(["isTime", "specSeconds", "daysSpec", "avwapPeriod"], js)
     assert out == {
         "h1": "10-28T10:00", "d1": "10-27T17:00",                 # the 10:00 hour, Wednesday's day bar
         "h1Forming": "10-28T10:00", "d1Forming": "10-27T17:00",   # the anchor in the forming bar: a line all the same

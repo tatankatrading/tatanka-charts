@@ -162,7 +162,8 @@ def test_alert_levels_are_the_chart_levels(client):
     eth_poc = next(p["poc"] for p in m.books["ES"].book.current() if p["kind"] == "eth")
     assert src.value("ES", {"study": "poc", "profile": "eth"}, ts)[0] == eth_poc
     for body, code in [({"kind": "study"}, 400), ({"kind": "study", "study": "median"}, 422),
-                       ({"kind": "study", "study": "vwap", "band": 4}, 422)]:
+                       ({"kind": "study", "study": "vwap", "band": 101}, 422),   # any multiplier the chart has, to 100
+                       ({"kind": "study", "study": "vwap", "band": 1, "mode": "pts"}, 422)]:
         assert client.post("/api/alerts", json={"symbol": "ES", **body}).status_code == code, body
     a = next(x for x in client.get("/api/alerts").json() if x["kind"] == "study" and x["params"]["study"] == "vwap")
     assert a["params"] == {"study": "vwap", "tolerance_ticks": 0, "rearm_ticks": 8, "band": 0}

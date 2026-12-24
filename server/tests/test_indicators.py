@@ -92,7 +92,8 @@ def test_formulas_match_ninjatrader():
     for g, (n, sm) in ((got[2], (14, 3)), (got[5], (2, 1))):
         want = nt_rsi(closes, n, sm)
         assert all(close(a, b) for v, w in zip(g["closed"], want) for a, b in zip(v, w))
-        assert g["closed"][n - 2] == [None, None] and g["closed"][n - 1][0] is not None
+        assert g["closed"][n - 2][:2] == [None, None] and g["closed"][n - 1][0] is not None
+        assert all(v[2:] == [None, None] for v in g["closed"])   # (no Bollinger Bands on NinjaTrader's Avg)
     fast, slow, sig = NtEma(12), NtEma(26), NtEma(9)
     for v, x in zip(got[3]["closed"], closes):
         m = fast.add(x) - slow.add(x)

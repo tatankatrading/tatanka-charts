@@ -284,7 +284,7 @@ def test_saving_an_indicator_alert_with_its_condition_as_it_was_patches_it_and_k
             {"alert": old, "kind": "ema", "line": "v", "params": {"#al-ip-len": "9"}, "vs": "ema", "vsv": "21",
              "spec": "5m", "on": "close", "op": "cross"},
         ]
-        src = "\n".join([app_part("same"), app_part("indLineNew"), app_part("dlgBody"), app_part("indDlgBody"),
+        src = "\n".join([app_part("same"), app_part("IND_CHANNEL"), app_part("indLineNew"), app_part("dlgBody"), app_part("indDlgSetting"), app_part("indDlgBody"),
                          app_part("sameAlert"), app_js("$('#al-form').onsubmit = ")])
         js = (SAVE_JS.replace("/*TA*/", json.dumps(str(WEB / "ta.js"))).replace("/*APP*/", json.dumps(src))
               .replace("/*CASES*/", json.dumps(cases)).replace("/*FUTURE*/", str(future)))

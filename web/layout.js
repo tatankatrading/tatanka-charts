@@ -11,7 +11,7 @@
 
 const TK_CELL = (() => { const m = /[?&]cell=(\d)/.exec(location.search); return m ? Number(m[1]) : null; })();
 const TK_PER_CHART = ['sym', 'spec', 'studies', 'ntChartSet', 'inds', 'fpSet', 'chartTabs', 'chartTab', 'chartSet', 'scaleLog', 'scaleMode',
-  'gapDays', 'amtCollapsed', 'rthOnly', 'seeded', 'layers', 'stHidden', 'barsOff', 'indSet'];
+  'gapDays', 'amtCollapsed', 'rthOnly', 'seeded', 'layers', 'stHidden', 'barsOff', 'indSet', 'avwaps', 'vwaps', 'orngs'];
 // per chart too, but this device's own, never in the workspace: the drawing tools open on a PC (a column beside the
 // chart) came up on the phone as a row over its oscillator pane, and closed there, closed the PC's
 const TK_CELL_LOCAL = ['drawBar'];
@@ -30,6 +30,17 @@ const TK_LAYOUTS = {
   6: ['3 × 2', 6, '1fr 1fr 1fr', '1fr 1fr', ''],
 };
 const tkCellKey = (k) => (TK_CELL && (TK_PER_CHART.includes(k) || TK_CELL_LOCAL.includes(k)) ? `c${TK_CELL}.${k}` : k);
+// The symbol chart c of the layout shows (its open tab's), as the browser keeps it: a chart never opened yet starts as
+// a copy of the first chart (app.js), so it shows the first chart's. '' when nothing says.
+function tkCellSym(c) {
+  const get = (k) => { try { return localStorage.getItem(c ? `c${c}.${k}` : k) ?? (c ? localStorage.getItem(k) : null); } catch { return null; } };
+  try {
+    const tabs = JSON.parse(get('chartTabs') || '[]'), i = Math.round(Number(get('chartTab'))) || 0;
+    const t = Array.isArray(tabs) ? tabs[Math.min(Math.max(0, i), tabs.length - 1)] : null;
+    if (t && typeof t.sym === 'string' && t.sym) return t.sym.toUpperCase();
+  } catch { /* the symbol key */ }
+  return String(get('sym') || '').toUpperCase();
+}
 const tkInWorkspace = (k) => {
   const base = k.replace(/^c[1-5]\./, '');
   return TK_PER_CHART.includes(base) || (base === k && (TK_SHARED.includes(k) || /^(anchor:|drawTpl\.|drawStyle\.)/.test(k)));
@@ -75,6 +86,49 @@ function tkStudyOmit(set, key) {
   const keep = Object.fromEntries((TK_CHART_ONLY[key] || []).filter((n) => had && n in had).map((n) => [n, had[n]]));
   if (!Object.keys(keep).length) return rest;
   return Object.keys(had).length === Object.keys(keep).length ? set : { ...rest, [key]: keep };
+}
+
+// A standard indicator's settings (the Indicators dialog's Apply to all charts) on a chart's list of indicators: the
+// copy of its kind in the same place (ind.k: 0 the first EMA, 1 the second...) takes ind.rec, keeping its id, its eye
+// and where it draws (its pane). The list back; the same one when it has no such copy or it is the same already.
+function tkIndsPut(list, ind) {
+  if (!Array.isArray(list) || !ind?.rec) return list;
+  let n = -1, at = -1;
+  list.forEach((c, i) => { if (c && c.type === ind.type && (n += 1) === ind.k) at = i; });
+  if (at < 0) return list;
+  const was = list[at], now = { ...ind.rec, ...(was.id ? { id: was.id } : {}), ...(was.pane ? { pane: was.pane } : {}), ...(was.hidden === true ? { hidden: true } : {}) };
+  if (JSON.stringify(now) === JSON.stringify(was)) return list;
+  const out = [...list];
+  out[at] = now;
+  return out;
+}
+
+// An Opening range copy's settings (the Indicators dialog's Apply to all charts) on a chart's set of them: the copy with
+// that key ('orng', 'orng_2'...) takes or.rec where the chart has it (st: its studies; the first one always, on or off).
+// The set back; the same one when it has no such copy or it is the same already.
+function tkOrPut(set, st, or) {
+  if (!or?.rec || typeof or.key !== 'string') return set;
+  if (or.key !== 'orng' && !(st && typeof st === 'object' && or.key in st)) return set;
+  const was = set && typeof set === 'object' && !Array.isArray(set) ? set : {};
+  if (JSON.stringify(was[or.key]) === JSON.stringify(or.rec)) return set;
+  return { ...was, [or.key]: or.rec };
+}
+
+// A VWAP's settings (the Indicators dialog's Apply to all charts) on a chart's set of them: the VWAP of the same anchor
+// period in the same place (vw.k: 0 the chart's first weekly VWAP, 1 its second...; the session and RTH VWAPs first, as
+// the chart lists them) takes vw.rec, its bands and look; it keeps its key and its eye (shown or hidden). st: the chart's
+// studies, which VWAPs it has (the session and RTH VWAPs always, on or off; another while its key is there). The set
+// back; the same one when it has no such VWAP or it is the same already.
+const TK_VW_RE = /^vw_([2-9])$/;
+function tkVwPut(set, st, vw) {
+  if (!vw?.rec || typeof vw.rec.anchor !== 'string' || !Number.isInteger(vw.k) || vw.k < 0) return set;
+  const was = set && typeof set === 'object' && !Array.isArray(set) ? set : {};
+  const more = Object.keys(st && typeof st === 'object' ? st : {}).filter((k) => TK_VW_RE.test(k)).sort((a, b) => a.slice(3) - b.slice(3));
+  // a VWAP's period: as set, else what it starts at (app.js vwStart: the session, RTH, and another's week)
+  const anchor = (k) => was[k]?.anchor ?? (k === 've' ? 'session' : k === 'vr' ? 'rth' : 'week');
+  const key = ['ve', 'vr', ...more].filter((k) => anchor(k) === vw.rec.anchor)[vw.k];
+  if (!key || JSON.stringify(was[key]) === JSON.stringify(vw.rec)) return set;
+  return { ...was, [key]: vw.rec };
 }
 
 function createWorkspaces(env) {
@@ -379,6 +433,50 @@ function createWorkspaces(env) {
     }
     return n;
   }
+  // A standard indicator's settings on every chart (indsAll in app.js): the charts open here do theirs ('indsall'), the
+  // chart positions of this workspace not open and every other saved workspace here, every tab's list and every
+  // chart's shared set. Resolves to how many other workspaces took it.
+  async function indsAll(ind, from = -1) {
+    const tabKeys = cellKeys('chartTabs'), indKeys = cellKeys('inds'), open = Math.max(1, W.frames.length);
+    const fix = (k, json) => {
+      try {
+        const v = JSON.parse(json);
+        if (indKeys.includes(k)) { const o = tkIndsPut(v, ind); return o === v ? json : JSON.stringify(o); }
+        if (tabKeys.includes(k) && Array.isArray(v)) {
+          let moved = false;
+          const out = v.map((t) => {
+            if (!t?.own) return t;
+            const inds = tkIndsPut(t.own.inds, ind);
+            if (inds === t.own.inds) return t;
+            moved = true;
+            return { ...t, own: { ...t.own, inds } };
+          });
+          return moved ? JSON.stringify(out) : json;
+        }
+      } catch { /* not ours */ }
+      return json;
+    };
+    try {
+      for (const k of [...tabKeys, ...indKeys]) {
+        if (Math.max(tabKeys.indexOf(k), indKeys.indexOf(k)) < open) continue;   // open: it does its own
+        const v = localStorage.getItem(k);
+        if (v) localStorage.setItem(k, fix(k, v));
+      }
+    } catch { /* private mode */ }
+    W.frames.forEach((_, j) => { if (j !== from) post(j, { type: 'indsall', ind }); });
+    dirty('chartTabs');
+    let n = 0;
+    for (const w of W.list) {
+      if (w.id === W.id) continue;
+      try {
+        const full = await api('GET', `/api/workspaces/${w.id}`), data = full.data || {}, had = data.keys || {};
+        const keys = Object.fromEntries(Object.entries(had).map(([k, v]) => [k, typeof v === 'string' ? fix(k, v) : v]));
+        await api('PUT', `/api/workspaces/${w.id}`, { data: { ...data, keys }, by: W.device });
+        n += 1;
+      } catch { /* that one keeps its own */ }
+    }
+    return n;
+  }
   function setLayout(k) {
     local.set('layout', k);
     if (W.auto && W.id && !W.pending) save().catch(() => {}).finally(() => location.reload());   // pending: the reload opens the newer one
@@ -409,7 +507,7 @@ function createWorkspaces(env) {
   // under the page's own. The update card over the charts steps aside for a dialog or menu, not for a note: every
   // chart has notes as it loads, and it would blink away (style.css).
   const CELL_OVER = '.modal:not([hidden]), .menu:not([hidden]), #ctx:not([hidden]), #tf-menu:not([hidden]), #quick:not([hidden]), '
-    + '#draw-tree:not([hidden]), #draw-paste:not([hidden]), #draw-edit:not([hidden])';
+    + '#draw-tree:not([hidden]), #draw-paste:not([hidden]), #draw-edit:not([hidden]), #dt-list';
   const CELL_NOTE = '#toast.show';
   const cellOver = () => {
     const open = (sel) => W.frames.some((f) => f.contentDocument?.querySelector(sel));
@@ -446,12 +544,71 @@ function createWorkspaces(env) {
       applyAll(m.key, m.value, i).then((n) => toast(`Chart settings applied to all ${W.frames.length} charts${n ? ` and ${n} other workspace${n > 1 ? 's' : ''}` : ''}`));
     } else if (m.type === 'all' && m.key === 'study' && typeof m.study === 'string') {
       studyAll(m.study, i, m.freeze).then((n) => toast(`Applied to all ${W.frames.length} charts${n ? ` and ${n} other workspace${n > 1 ? 's' : ''}` : ''}`));
+    } else if (m.type === 'all' && m.key === 'inds' && m.ind?.std) {   // a chart's Apply to all charts on a standard indicator
+      indsAll(m.ind, i).then((n) => toast(`Applied to all ${W.frames.length} charts${n ? ` and ${n} other workspace${n > 1 ? 's' : ''}` : ''}`));
+    } else if (m.type === 'all' && m.key === 'orngs' && m.or?.rec) {   // ...on an Opening range copy
+      orAll(m.or, i).then((n) => toast(`Applied to all ${W.frames.length} charts${n ? ` and ${n} other workspace${n > 1 ? 's' : ''}` : ''}`));
+    } else if (m.type === 'all' && m.key === 'vwaps' && m.vw?.rec) {   // ...on a VWAP
+      vwAll(m.vw, i).then((n) => toast(`Applied to all ${W.frames.length} charts${n ? ` and ${n} other workspace${n > 1 ? 's' : ''}` : ''}`));
     }
+  }
+
+  // A study copy's settings on every chart, where each chart keeps its copies' settings as one record of its own (part:
+  // the Opening range's 'orngs' through tkOrPut, the VWAPs' 'vwaps' through tkVwPut; orAllCharts and vwAllCharts in
+  // app.js): the charts open here do theirs (msg: 'orall', 'vwall'), the chart positions of this workspace not open and
+  // every other saved workspace here, every tab's set and every chart's shared set. Resolves to how many other
+  // workspaces took it.
+  const orAll = (or, from = -1) => ownSetAll('orngs', tkOrPut, or, { type: 'orall', or }, from);
+  const vwAll = (vw, from = -1) => ownSetAll('vwaps', tkVwPut, vw, { type: 'vwall', vw }, from);
+  async function ownSetAll(part, put, x, msg, from) {
+    const tabKeys = cellKeys('chartTabs'), setKeys = cellKeys(part), stKeys = cellKeys('studies'), open = Math.max(1, W.frames.length);
+    const parse = (v, d) => { try { return JSON.parse(v) ?? d; } catch { return d; } };
+    const fix = (k, json, get) => {
+      try {
+        if (tabKeys.includes(k)) {
+          const v = JSON.parse(json);
+          if (!Array.isArray(v)) return json;
+          let moved = false;
+          const out = v.map((t) => {
+            if (!t?.own) return t;
+            const set = put(t.own[part], t.own.st, x);
+            if (set === t.own[part]) return t;
+            moved = true;
+            return { ...t, own: { ...t.own, [part]: set } };
+          });
+          return moved ? JSON.stringify(out) : json;
+        }
+        const pos = setKeys.indexOf(k);
+        if (pos >= 0) { const v = parse(json, {}), set = put(v, parse(get(stKeys[pos]), {}), x); return set === v ? json : JSON.stringify(set); }
+      } catch { /* not ours */ }
+      return json;
+    };
+    try {
+      const get = (k) => localStorage.getItem(k);
+      for (const k of [...tabKeys, ...setKeys]) {
+        if (Math.max(tabKeys.indexOf(k), setKeys.indexOf(k)) < open) continue;   // open: it does its own
+        const v = get(k);
+        if (v != null) { const out = fix(k, v, get); if (out !== v) localStorage.setItem(k, out); }
+      }
+    } catch { /* private mode */ }
+    W.frames.forEach((_, j) => { if (j !== from) post(j, msg); });
+    dirty('chartTabs');
+    let n = 0;
+    for (const w of W.list) {
+      if (w.id === W.id) continue;
+      try {
+        const full = await api('GET', `/api/workspaces/${w.id}`), data = full.data || {}, had = data.keys || {};
+        const keys = Object.fromEntries(Object.entries(had).map(([k, v]) => [k, typeof v === 'string' ? fix(k, v, (x) => had[x]) : v]));
+        await api('PUT', `/api/workspaces/${w.id}`, { data: { ...data, keys }, by: W.device });
+        n += 1;
+      } catch { /* that one keeps its own */ }
+    }
+    return n;
   }
 
   if (TK_MULTI) buildGrid();
   return {
-    start, recheck, heard, dirty, render, applyAll, studyAll,
+    start, recheck, heard, dirty, render, applyAll, studyAll, indsAll, orAll, vwAll,
     toActive: (m, focus = false) => { if (focus) W.frames[W.active]?.focus(); post(W.active, m); },
     activeState: () => W.states[W.active] || null,
   };

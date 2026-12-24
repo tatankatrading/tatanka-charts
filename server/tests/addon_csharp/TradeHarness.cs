@@ -194,6 +194,9 @@ public static class TradeHarness
 		addon = new TatankaChartFeed();
 		Set("queue", new BlockingCollection<string>(new ConcurrentQueue<string>(), 200000));
 		Set("cts", new CancellationTokenSource());
+		// The test's server sends no V line: what was queued goes at once, as before add-on 25 (test_addon_marks: the wait)
+		FieldInfo wait = typeof(TatankaChartFeed).GetField("VersionWaitMs", BindingFlags.NonPublic | BindingFlags.Static);
+		if (wait != null) wait.SetValue(null, 0);
 		if (!args[0].StartsWith("settle") && args[0] != "rollqueued" && args[0] != "leftover") StartSending();   // (those: the server away)
 		switch (args[0])
 		{
@@ -344,7 +347,7 @@ public static class TradeHarness
 				Call("OnNextData", null, new MarketDataEventArgs { MarketDataType = MarketDataType.DailyVolume,
 					Instrument = new Instrument { FullName = args[1] + " 03-27", MasterInstrument = inst.MasterInstrument }, Volume = 99999 });
 				Trade(6885.00, 0);
-				Console.WriteLine(Field("priorClose", args[1]) + " " + Field("dayVolume", args[1]) + " " + Field("nextVolume", args[1] + " 03-27")
+				Console.WriteLine(Field("priorClose", args[1]) + " " + Field("dayVolume", args[1]) + " " + Field("sessionVolume", args[1] + " 03-27")
 					+ " " + Field("settlement", args[1]));
 				Connection.PlaybackConnection = null;
 				Raise("OnMarketData", MarketDataType.Settlement, 6900.25, 0);   // live again: the same as before it

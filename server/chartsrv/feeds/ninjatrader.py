@@ -8,7 +8,10 @@ and talking, another is turned away (BYE; add-on 12 drops what it queued meanwhi
 in 30 s); one gone quiet for QUIET_S is replaced. One with the wrong token is turned away too (BYE|wrong token), and
 its card says so. Timestamps are the add-on's receive time (UTC ms). Ticks older than LIVE_WINDOW_MS (buffered while
 this server was down) are stored and charted but do not trigger alerts. A T line's 7th field (add-on 23, once our V
-line says we take it): NinjaTrader's own time for a trade its gap fill's history holds too (gapfill.copies)."""
+line says we take it; add-on 25 waits for that line before it sends what it queued, add-on 26 any marked trade it
+takes before that line came): NinjaTrader's own time for a trade its gap fill's history holds too. Such a trade is
+stored as a catch-up row (store.py's catchup_rows: fix_catchup tells it from a real trade). Every live trade of a gap's
+first 30 s goes into its burst (gapfill.early), compared with the rows before it (gapfill.later_copies)."""
 import asyncio
 import hmac
 import logging
@@ -16,17 +19,18 @@ import math
 import re
 import sqlite3
 import time
+from datetime import date
 
 from .. import journal, sessions
 from ..gapfill import OLDER_ADDON
 from .. import watchlists as wl
-from ..models import Tick
+from ..models import Marked, Tick
 
 log = logging.getLogger(__name__)
 LIVE_WINDOW_MS = 10_000
 IDLE_TIMEOUT_S = 30        # the add-on sends a heartbeat every 5 s
 QUIET_S = 10               # a connection quiet this long is replaced by a new one; one talking keeps the feed
-ADDON_VERSION = 23         # ninjatrader/TatankaChartFeed.cs's Version: an older one is told to update; sent in the V line
+ADDON_VERSION = 27         # ninjatrader/TatankaChartFeed.cs's Version: an older one is told to update; sent in the V line
 CONTRACT_RE = re.compile(r"^[A-Z0-9]{1,8} (\d\d-\d\d|[A-Z]{3}\d\d)$")   # NinjaTrader's names: "ES DEC26" or "ES 12-26"
 
 
@@ -103,18 +107,20 @@ class NinjaTraderFeed:
             self.stats.pop("refused", None)
             self.stats["version"] = int(hello[2]) if len(hello) > 2 and hello[2].isdigit() else 0
             log.info("NinjaTrader add-on connected from %s", peer)
+            # V first, straight after its hello (25): add-on 25 sends what it queued while the server was away once this
+            # comes (a catch-up queued then keeps its own time), and a roll by volume it finds as the R lines come is
+            # asked about (U), never made on its own counts (24); an add-on before 23 skips the line
+            writer.write(f"V|{ADDON_VERSION}\n".encode())
             gf = getattr(market, "gapfill", None)
             gaps = gf.requests(int(time.time() * 1000), live=self._live(),   # where stored data stops
                                minutes=self.stats.get("version", 0) >= 7, contracts=self.stats.get("version", 0) >= 8,
                                older=self.older_ok(writer)) if gf else []
-            self._send_charts(market, writer)   # first: the add-on needs each future's feed and contract to answer
+            self._send_charts(market, writer)   # then: the add-on needs each future's feed and contract to answer
             if gaps:
                 writer.write(("".join(g + "\n" for g in gaps)).encode())
                 log.info("asked NinjaTrader for history: %s", ", ".join(g.split("|", 2)[1] for g in gaps))
             if gf is not None and hasattr(gf, "next_older") and (older := gf.next_older()):   # a symbol with no gap to fill
                 writer.write((older + "\n").encode())
-            # V: this server's wire version (23+: a T line may carry the trade's own time; an add-on before 23 skips it)
-            writer.write(f"V|{ADDON_VERSION}\n".encode())
             self._send_watch(market, writer)
             await writer.drain()
             while line := await asyncio.wait_for(reader.readline(), IDLE_TIMEOUT_S):
@@ -132,6 +138,8 @@ class NinjaTraderFeed:
                 self.stats["connected"] = False
                 log.warning("NinjaTrader add-on disconnected")
                 gf = getattr(market, "gapfill", None)
+                if gf is not None and hasattr(gf, "disconnected"):
+                    gf.disconnected()   # its catch-up's trades as far as they came: compared with what is stored
                 if gf is not None and hasattr(gf, "fail_values"):
                     gf.fail_values()   # the AMT's sessions asked for: from the trades stored here (before their windows go)
                 if gf is not None and hasattr(gf, "nt_out"):   # its answers won't come now
@@ -161,7 +169,9 @@ class NinjaTraderFeed:
             writer.write(f"R|{s}|{mode}|{last}\n".encode())
 
     def _send_watch(self, market, writer):
-        """W|<roots>: the futures the watchlists hold ("ES,ZN,SR3"); the add-on quotes each one's front month."""
+        """W|<roots>: the futures the watchlists hold ("ES,ZN,SR3"); the add-on quotes each one's front month. A chart
+        future it forwards is quoted on the contract it forwards, the chart's; one another feed supplies, on the add-on's
+        own roll dates (its C|..|quote line names it): those Q lines show only while that is the chart's contract."""
         doc = getattr(market, "wl", None)
         if doc is not None:
             writer.write(("W|" + ",".join(wl.futures_roots(doc)) + "\n").encode())
@@ -244,10 +254,15 @@ class NinjaTraderFeed:
                 if hasattr(market, "gapfill"):
                     market.gapfill.live(sym, ts)
                 tk = Tick(sym, ts, inst.round(price), size, side)
+                if at is not None:   # a catch-up's: stored as a catch-up row (store.py), of this connection's catch-up
+                    gf = getattr(market, "gapfill", None)
+                    tk = Marked(sym, ts, tk.price, size, side, at, getattr(gf, "since", 0),
+                                gf.cut(sym) if hasattr(gf, "cut") else None)
                 market.on_tick(tk, live=now - ts < LIVE_WINDOW_MS)
-                # one the add-on marked (older than the second its history stops at: that history brings it too), as
-                # stored (on_tick may have moved it into its session, or left it out), with the stamp it was sent at
-                if at is not None and getattr(market, "last_tick", {}).get(sym) is tk and hasattr(market, "gapfill"):
+                # into its gap's burst (the first 30 s after a connect: a catch-up is compared with the rows before it),
+                # as stored (on_tick may have moved it into its session, or left it out), with the stamp it was sent at
+                # and NinjaTrader's own time if the add-on marked it (older than the second its history stops at)
+                if getattr(market, "last_tick", {}).get(sym) is tk and hasattr(market, "gapfill"):
                     market.gapfill.early(sym, tk, at, ts)
                 self.stats["ticks"] += 1
             elif p[0] == "E":   # one of your fills (read-only)
@@ -274,7 +289,8 @@ class NinjaTraderFeed:
                 # connection is taken as held.
                 first = len(p) == 4 or self.stats.get("version", 0) < 22 and p[1] not in self.settled
                 self.settled.add(p[1])
-                if hasattr(market, "settlements"):
+                # not of a chart future another feed supplies that the add-on quotes on another month (nt_numbers_ok)
+                if hasattr(market, "settlements") and getattr(market, "nt_numbers_ok", lambda root: True)(p[1]):
                     market.settlements.on_feed(p[1], price, first=first)
             elif p[0] == "C" and len(p) == 3:
                 if p[1] not in market.instruments or p[1] in getattr(market, "trade_owner", {}):
@@ -284,7 +300,11 @@ class NinjaTraderFeed:
                 market.on_contract(p[1], p[2])
             elif p[0] == "C" and len(p) == 4 and p[3] == "quote":   # a watchlist future's quote contract: at a roll
                 if p[1] in market.instruments:   # (add-on 12), on connect and when first quoted too (add-on 22)
-                    return   # charted here: its own C line rolls it
+                    # charted here: its own C line rolls it. One another feed supplies is quoted only by the add-on, on its
+                    # own roll dates: which month its Q lines are of (Market.quote_month)
+                    if CONTRACT_RE.match(p[2]) and p[1] in getattr(market, "trade_owner", {}) and hasattr(market, "quote_contract"):
+                        market.quote_contract(p[1], p[2])
+                    return
                 if not CONTRACT_RE.match(p[2]):
                     raise ValueError("bad contract")
                 if hasattr(market, "quote_contract"):
@@ -314,8 +334,19 @@ class NinjaTraderFeed:
                     self.writer.write((nxt + "\n").encode())
                 if self.writer is not None and hasattr(market.gapfill, "next_older") and (nxt := market.gapfill.next_older()):
                     self.writer.write((nxt + "\n").encode())   # older history, once nothing newer is asked for
-            elif p[0] == "H":
-                pass
+            elif p[0] == "U" and len(p) == 7:   # a roll by volume to check (add-on 24): answered with K if it holds
+                if not (CONTRACT_RE.match(p[2]) and CONTRACT_RE.match(p[4])) or p[1] not in market.instruments:
+                    raise ValueError("bad roll check")
+                cur_vol, nxt_vol, day = int(p[3]), int(p[5]), date.fromisoformat(p[6])
+                if cur_vol < 0 or nxt_vol < 0:
+                    raise ValueError("out of range")
+                if hasattr(market, "rolls"):
+                    market.rolls.asked(self, p[1], p[2], cur_vol, p[4], nxt_vol, day)
+            elif p[0] == "H":   # its heartbeat, every 5 s, on its clock: a burst of live trades whose 30 s are over ends
+                if len(p) > 1 and p[1].isdigit():
+                    self.stats["clock_ms"] = now - int(p[1])   # this server's clock against the PC's (feedlight.py)
+                    if hasattr(getattr(market, "gapfill", None), "heard"):
+                        market.gapfill.heard(int(p[1]))
             else:
                 raise ValueError("unknown message")
         except ValueError:

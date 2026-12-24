@@ -76,9 +76,11 @@ def test_the_feed_asks_on_connect_and_takes_the_answer(tmp_path, monkeypatch):
         r, w = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
         w.write(b"HELLO||1\n")
         await w.drain()
-        before = []   # the I and R lines first: the add-on needs each future's feed and contract to answer a GAP
-        while not (line := (await asyncio.wait_for(r.readline(), 3)).decode().strip()).startswith("GAP|"):
-            before.append(line)
+        before = []   # V (25: first, right after hello; 24: before the R lines), then the I and R lines: the add-on needs each future's feed and
+        while not (line := (await asyncio.wait_for(r.readline(), 3)).decode().strip()).startswith("GAP|"):   # contract
+            before.append(line)                                                                               # first
+        assert before[0] == "V|27"
+        before = before[1:]
         assert before[0].startswith("I|") and {x.split("|")[1] for x in before[1:]} == set(before[0][2:].split(","))
         gap = line.split("|")
         start = int(gap[2])

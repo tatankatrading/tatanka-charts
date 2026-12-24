@@ -226,7 +226,7 @@ const msToCtInput = (ms) => new Date(ms - 6 * 3600e3).toISOString().slice(0, 16)
 def test_if_then_in_replay_asks_for_the_replay_clocks_atr_and_again_on_a_new_trade_date():
     """The chart asked for the live ATR in replay. It now sends the replay clock, asks again when the clock reaches
     another trade date (and until that day's first minute is in), and shows only the newest clock's answer."""
-    out = run_app(["replayUntil", "ifHeard", "ifStale", "ifRequest", "tradeDate"], IFTHEN_JS)
+    out = run_app(["replayUntil", "ifThenOf", "ifBlock", "ifTake", "ifHeard", "ifStale", "ifRequest", "tradeDate"], IFTHEN_JS)
     assert out["asked"][0] == "/api/ifthen/ES?atr=14"
     assert out["asked"][1:] == ["/api/ifthen/ES?atr=14&until=…"] * 5
     assert out["stale"] == [False, False, True, False, True, False]

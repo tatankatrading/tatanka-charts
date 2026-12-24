@@ -518,7 +518,8 @@ def test_each_files_hours_table_is_the_amt_toolkits():
 
 @needs_indicators
 def test_the_schema_is_what_the_generators_make_from_the_sources():
-    """tpo, gap, hema, ifthen and lines from the checkout (server/tools/gen_nt_schema.py), the volume profiles from the
+    """tpo, gap, hema, ifthen and lines from the checkout (server/tools/gen_nt_schema.py; the TPO's with this app's own
+    width settings after X Offset, the generator's EXTRA: test_tpo_width), the volume profiles from the
     copies in tests/vp_csharp (tools/gen_vp_schema.py), which are the checkout's files with the site left out of the
     title line (the public copy carries no site); each indicator's version, the
     setting's NinjaTrader name, group, order and description, on by default in SetDefaults."""

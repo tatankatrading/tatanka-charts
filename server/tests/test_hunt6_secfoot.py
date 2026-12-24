@@ -164,7 +164,7 @@ const vpKeys = () => [];   // no volume profiles on
 const [replayUi, studiesChanged, isExtSym, renderTf, renderStudiesMenu, barsLayout, specLabel, watermarkLayout, tapeSymbol,
   amtRequest, tpoRequest, vpAll, gapRequest, amtLayout, ifRequest, renderPlanIf, setSessionClock, setSessionHolidays, cmpClear,
   altSetData, setStudyData, indsUpdate, hemaClear, hemaDraw, hemaRequest, dsmaDraw, dsmaRequest, renderIfInfo, scheduleRange,
-  priceLineLayout, fillsSchedule, cmpLoad, legend, header, loadNote, barsClear, vpLiveTick] = Array(37).fill(noop);
+  priceLineLayout, fillsSchedule, cmpLoad, legend, header, loadNote, barsClear, vpLiveTick, ixSync] = Array(38).fill(noop);
 const sent = [], send = (m) => sent.push(m), asked = [];
 const api = async (method, path, body) => { asked.push({ starts: body.starts, end: body.end, at: stage }); return { bars: body.starts.map((t) => ({ t, rows: [] })) }; };
 let stage = '';

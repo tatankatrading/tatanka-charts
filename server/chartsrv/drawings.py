@@ -1,7 +1,9 @@
 """Chart drawings (horizontal and vertical lines, rays, trend lines, arrows, parallel channels, rectangles, fib
-retracements and trend-based extensions, long and short positions, price and date ranges, text), stored per symbol so
-every device shows the same ones. Points are (epoch ms, price), so a drawing sits at the same place on every
-timeframe. Lines, rays and trend lines can carry an alert: a `line` alert in the alert engine, kept in step
+retracements and trend-based extensions, long and short positions, price and date ranges, text, range volume profiles,
+ellipses, callouts, pitchforks, paths, brush and highlighter strokes), stored per symbol so every device shows the
+same ones. Points are (epoch ms, price), so a drawing sits at the same place on every timeframe. A range volume
+profile's two are the range's start and its end, exclusive (its prices are only where it was clicked; range_vp.py
+works out the profile). Lines, rays and trend lines can carry an alert: a `line` alert in the alert engine, kept in step
 with the drawing (moved with it, removed with it), at the level the line is drawn at on the chart it was switched on
 from."""
 import math
@@ -13,7 +15,9 @@ from . import sessions
 from .bars import calendar_bucket
 
 TYPES = {"hline": 1, "hray": 1, "trend": 2, "rect": 2, "fib": 2, "text": 1,   # type -> number of points
-         "vline": 1, "arrow": 2, "channel": 3, "fibext": 3, "long": 3, "short": 3, "prange": 2, "drange": 2}
+         "vline": 1, "arrow": 2, "channel": 3, "fibext": 3, "long": 3, "short": 3, "prange": 2, "drange": 2,
+         "frvp": 2, "ellipse": 2, "callout": 2, "pitchfork": 3,
+         "brush": (2, 400), "highlight": (2, 400), "path": (2, 100)}   # as many as were drawn: (least, most)
 ALERTABLE = ("hline", "hray", "trend")
 DIRECTIONS = ("cross", "above", "below")
 DASHES = ("solid", "dashed", "dotted")
@@ -44,6 +48,33 @@ _STYLE = {
     "hidden": lambda v: isinstance(v, bool),
     "tab": lambda v: isinstance(v, str) and ID.match(v),   # shown on that chart tab only
     "levels": lambda v: isinstance(v, list) and len(v) <= 24 and all(_num(x) and -10 <= x <= 10 for x in v),
+    "thick": lambda v: _int(v, 4, 60),   # a highlighter's
+    "fork": lambda v: v in ("andrews", "schiff", "mschiff"),
+    "midColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "arrowEnd": lambda v: isinstance(v, bool),
+    # a range volume profile's (range_vp.py)
+    "volMode": lambda v: v in ("total", "updown", "delta"),
+    "rowsLayout": lambda v: v in ("rows", "ticks"),
+    "rowSize": lambda v: _int(v, 1, 5000),
+    "vaPercent": lambda v: _int(v, 1, 100),
+    "vaMethod": lambda v: v in ("tv", "least"),
+    "data": lambda v: v in ("auto", "bars"),
+    "rollShift": lambda v: isinstance(v, bool),
+    "follow": lambda v: isinstance(v, bool),   # it goes on with new bars: no end
+    "outColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "downColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "outDownColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "pocColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "vaColor": lambda v: isinstance(v, str) and COLOR.match(v),
+    "profWidth": lambda v: _int(v, 1, 100),
+    "side": lambda v: v in ("left", "right"),
+    "behind": lambda v: isinstance(v, bool),
+    "showPoc": lambda v: isinstance(v, bool),
+    "showVa": lambda v: isinstance(v, bool),
+    "extendPoc": lambda v: isinstance(v, bool),
+    "extendVa": lambda v: isinstance(v, bool),
+    "extendTo": lambda v: v in ("touch", "edge"),
+    "labels": lambda v: isinstance(v, bool),
 }
 
 
@@ -76,15 +107,20 @@ def clean(d: dict, drawing_id: str) -> dict:
     kind = d.get("type")
     if not isinstance(kind, str) or kind not in TYPES:
         raise ValueError(f"type must be one of {', '.join(TYPES)}")
-    pts = d.get("pts")
-    if not isinstance(pts, list) or len(pts) != TYPES[kind]:
-        raise ValueError(f"{kind} needs {TYPES[kind]} point(s)")
+    pts, n = d.get("pts"), TYPES[kind]
+    if isinstance(n, tuple):
+        if not isinstance(pts, list) or not n[0] <= len(pts) <= n[1]:
+            raise ValueError(f"{kind} needs {n[0]} to {n[1]} points")
+    elif not isinstance(pts, list) or len(pts) != n:
+        raise ValueError(f"{kind} needs {n} point(s)")
     clean_pts = []
     for p in pts:
         if not isinstance(p, dict) or not _num(p.get("t")) or not _num(p.get("p")) or not -4e12 < p["t"] < 4e12:
             raise ValueError("points are {t: epoch ms, p: price}")
         t = p["t"]   # hundredths of a ms tell apart range or Renko bars opened in the same ms (drawings.js)
         clean_pts.append({"t": int(t) if t == int(t) else round(float(t), 4), "p": float(p["p"])})
+    if kind == "frvp" and clean_pts[0]["t"] >= clean_pts[1]["t"]:   # (an end later than now is one still to come)
+        raise ValueError("a range starts before it ends")
     style = d.get("style") or {}
     if not isinstance(style, dict):
         raise ValueError("style must be an object")

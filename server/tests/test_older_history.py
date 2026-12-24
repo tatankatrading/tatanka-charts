@@ -63,8 +63,10 @@ def older(path, spec, before, count, rth_only=False):
 
 
 def key(b):
+    """A bar as compared here: its prices, volume, delta, and session and RTH VWAPs. (The weekly to yearly VWAPs start
+    from the stored minutes of their period, which most of these stores don't have: test_vwap_periods.py.)"""
     b = b if isinstance(b, dict) else b.to_dict()
-    return (b["t"], b["o"], b["h"], b["l"], b["c"], b["v"], b["d"], tuple(b.get("st") or ()))
+    return (b["t"], b["o"], b["h"], b["l"], b["c"], b["v"], b["d"], tuple((b.get("st") or ())[:4]))
 
 
 def from_minutes(spec, bars, rth_only=False):

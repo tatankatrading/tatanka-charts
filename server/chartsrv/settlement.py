@@ -143,6 +143,25 @@ class Settlements:
         self.cache[root] = (until, ref)
         return ref
 
+    def on_day(self, root: str, day: date, now: int) -> dict | None:
+        """The settlement of a trade date as known at `now`, on the prices of the contract charted that day: the one kept
+        (its exchange's trades, or the feed's), else worked out from the stored trades of its window; None: no window that
+        day (a halt, a weekend), not over yet, or no trades of it here. Nothing is saved."""
+        w = self.markets.get(root)
+        if w is not None and w.same_as and w.same_as != root and self._same_month(root, w.same_as):
+            root = w.same_as
+        noon = sessions._ct_ms(day + timedelta(days=1), "12:00")
+        win = next((x for x in self.windows(root, min(now, noon), 4) if sessions.to_ct(x[1]).date() == day), None)
+        if win is None or win[1] + RECHECK_MS > now:
+            return None
+        kept = self.saved.get(root) or {}
+        if win[0] >= self._rolled_at(root):   # (one kept of a window before a roll is the feed's, of the new contract)
+            for x in (kept, kept.get("prev") or {}):
+                if x.get("t") == win[1]:
+                    return {k: x[k] for k in ("t", "price", "src")}
+        price = self._vwap(root, *win) if root in self.m.instruments else None
+        return None if price is None else {"t": win[1], "price": price, "src": "trades"}
+
     def _same_month(self, root: str, other: str) -> bool:
         """Both on the same contract month ("MES 03-27", "ES 03-27"), or neither's known (both only quoted, on
         NinjaTrader's roll dates). Each charted one rolls by its own volume: between a micro's roll and its E-mini's,
@@ -187,9 +206,12 @@ class Settlements:
     def _trade_windows(self, root: str, now: int) -> list[tuple[int, int]]:
         """The windows its stored trades can settle: from a minute after each ends (its last trades are in), none from
         before its last contract roll (the old contract's)."""
-        got = self.m.store.get_setting(ROLLED, {}) or {}
-        since = int(got.get(root, 0)) if isinstance(got, dict) else 0
+        since = self._rolled_at(root)
         return [w for w in self.windows(root, now) if w[0] >= since and w[1] + RECHECK_MS <= now]
+
+    def _rolled_at(self, root: str) -> int:
+        got = self.m.store.get_setting(ROLLED, {}) or {}
+        return int(got.get(root, 0)) if isinstance(got, dict) else 0
 
     def history_changed(self, root: str, now: int | None = None):
         """Stored trades of `root` changed under the running server (a gap fill): its settlements from the trades are

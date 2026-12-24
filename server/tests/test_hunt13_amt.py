@@ -254,7 +254,8 @@ def pages(scenario: str) -> dict:
     js = (f"const PAGE = {json.dumps(page)};\nconst SCHEMA = {json.dumps(SCHEMA)}, DEFAULTS = {json.dumps(DEFAULTS)}, "
           f"SHARED = {json.dumps(sorted(SHARED))}, PER_SYMBOL = {json.dumps(sorted(PER_SYMBOL))};\n"
           + DRIVER_JS.replace("/*SCENARIO*/", scenario))
-    r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+    # on stdin: with the AMT schema in it the script outgrew one argument's limit (128 KiB), as -e's argument
+    r = subprocess.run(["node", "-"], input=js, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().split("\n")[-1])
 

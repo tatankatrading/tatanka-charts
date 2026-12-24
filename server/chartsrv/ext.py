@@ -28,7 +28,7 @@ from . import watchlists as wl
 from .bars import calendar_bucket, parse_spec
 from .feeds import alpaca, ibkr
 from .feeds.fred import SourceDown, source_of
-from .feeds.yahoo import UA, ticker_for
+from .feeds.yahoo import UA, daily_date, is_future, ticker_for
 from .sessions import day_open, to_ct
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,9 @@ def _add(out: list[dict], t: int, o: float, h: float, lo: float, c: float, v: in
 
 
 def parse_yahoo_chart(doc: dict, spec: str) -> tuple[list[dict], dict]:
-    """Yahoo's v8 chart answer: bars oldest first (incomplete rows left out) and its meta."""
+    """Yahoo's v8 chart answer: bars oldest first (incomplete rows left out) and its meta. A daily row is its day's
+    (feeds.yahoo.daily_date): a future's session under way, read after the 17:00 CT open, is the next trade date's bar,
+    never merged into the day that closed at 16:00, so that day keeps its own close, high and low."""
     res = (((doc or {}).get("chart") or {}).get("result") or [None])[0]
     if not res:
         err = ((doc or {}).get("chart") or {}).get("error") or {}
@@ -89,6 +91,7 @@ def parse_yahoo_chart(doc: dict, spec: str) -> tuple[list[dict], dict]:
         tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
     except (KeyError, ValueError):
         tz = timezone(timedelta(seconds=int(meta.get("gmtoffset") or 0)))
+    future = is_future(meta)
     col = lambda k, i: (q.get(k) or [])[i] if i < len(q.get(k) or []) else None   # noqa: E731
     out: list[dict] = []
     for i, ts in enumerate(res.get("timestamp") or []):
@@ -100,7 +103,7 @@ def parse_yahoo_chart(doc: dict, spec: str) -> tuple[list[dict], dict]:
         h = max(x for x in (h, o, c) if isinstance(x, (int, float)))
         lo = min(x for x in (lo, o, c) if isinstance(x, (int, float)))
         v = col("volume", i)
-        t = day_open(_day_key(datetime.fromtimestamp(ts, tz).date(), spec)) if spec in CALENDAR else int(ts * 1000)
+        t = day_open(_day_key(daily_date(ts, tz, future), spec)) if spec in CALENDAR else int(ts * 1000)
         _add(out, t, float(o), float(h), float(lo), float(c), int(v) if isinstance(v, (int, float)) else 0)
     return out[-MAX_BARS:], meta
 
@@ -230,6 +233,9 @@ class ExtBars:
         self.m = market
         self.cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self.alpaca = alpaca.AlpacaBars(market.http)
+        # symbols whose latest chart's bars came from Interactive Brokers: a price alert set on it, or a picture of it,
+        # is IBKR's (ibkr_rule.py). Its volume profiles from IBKR's history are the page's to say (only drawn ones count)
+        self.ibkr_seen: set[str] = set()
 
     def _keep(self, key: tuple[str, str], until: float, answer: dict):
         """Keeps an answer until `until` (time.monotonic()), and STALE_S more as the stale one; answers older than that
@@ -248,8 +254,10 @@ class ExtBars:
 
     async def bars(self, sym: str, spec: str, rth: bool = True) -> dict:
         """{symbol, spec, source, feed, name, type, decimals, tick, specs, custom (any minute or hour timeframe up to
-        a day, N days, weeks or months), exchange (its clock), bars}; ValueError when there are none, saying what each
-        source tried said. rth=False: intraday bars with the pre- and post-market where the source has them."""
+        a day, N days, weeks or months), exchange (its clock), minutes ("ibkr": its history for the volume profiles
+        comes from IBKR, ib_history.py; else ""), ibkr (its bars are Interactive Brokers data: Post to Discord to a
+        private channel only, ibkr_rule.py), bars}; ValueError when there are none, saying what each source tried said.
+        rth=False: intraday bars with the pre- and post-market where the source has them."""
         info = self.m.symbols.info(sym) or {}
         series = source_of(self.m, sym)
         feed, why = "", []
@@ -298,9 +306,13 @@ class ExtBars:
         for i, b in enumerate(bars):
             b["seq"] = i + 1
         dec = max(0, min(8, int(dec)))
+        ibhist = getattr(self.m, "ibhist", None)   # its history from IBKR, for the volume profiles (ib_history.py)
+        minutes = "ibkr" if not series and ibhist is not None and ibhist.can(sym) else ""
+        ib = src == "ibkr"   # its bars are Interactive Brokers data (the profiles: the page says when it draws one)
+        (self.ibkr_seen.add if ib else self.ibkr_seen.discard)(sym)
         return {"symbol": sym, "spec": spec, "source": src, "name": name, "type": info.get("type", ""), "decimals": dec,
                 "tick": round(10 ** -dec, dec), "specs": list(specs), "bars": bars, "feed": feed, "exchange": dict(exch),
-                "custom": not series}
+                "custom": not series, "minutes": minutes, "ibkr": ib}
 
     async def _ibkr(self, sym: str, spec: str, rth: bool = True, why: list | None = None) -> tuple | None:
         """(bars, feed "live" or "delayed", decimals, name, exchange clock) from IBKR when it is connected and has the

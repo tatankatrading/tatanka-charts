@@ -229,6 +229,8 @@ def main():
             (ticks if k in ticks else overrides)[k] = (v == "True") if isinstance(dv, bool) else type(dv)(v)
     overrides.setdefault("ib_stop_time", "0830-1515")   # the C# defaults (this port's since they match NinjaTrader's;
     overrides.setdefault("amt_del_sess", "1500-1505")   # kept here for a run against an older port)
+    overrides.setdefault("yr_showOpen", False)   # the yearly open, a Tatanka Charts addition the C# has none of (its line and
+                                                 # watch would show in a run across a new year)
     listed = {x["symbol"]: x for x in futures_catalog(Path(__file__).resolve().parents[2] / "config")}
     tick, price = {"ES": (0.25, 6800.0), "NQ": (0.25, 25000.0), "CL": (0.01, 65.0), "GC": (0.10, 3500.0)}.get(
         root, (listed[root]["tick_size"], float(listed[root]["sim_price"])))

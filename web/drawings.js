@@ -158,6 +158,10 @@ function createDrawings(env) {
     list: new Map(), selected: null, tool: 'select', creating: null, drag: null, hover: null, boxes: new Map(),
     hidden: false, magnet: false, undo: [], redo: [], loadedFor: null, measure: null, full: false,
   };
+  // The newer tools (drawtools.js): their drawing, hit tests, placing and settings. Null when that file isn't there or
+  // failed to start: every hook below is then nothing, and the tools here work as they are.
+  let more = null;
+  const nameOf = (d) => more?.name(d) || TOOL_NAMES[d.type] || d.type;
   try { D.hidden = localStorage.getItem('drawHidden') === '1'; D.magnet = localStorage.getItem('drawMagnet') === '1'; } catch { /* defaults */ }
   const ts = () => env.chart.timeScale();
   // A drawing is on every tab of its symbol, unless it was made for one tab only (style.tab).
@@ -339,6 +343,7 @@ function createDrawings(env) {
   }
 
   function drawOne(ctx, d, W, H, alerts) {
+    if (more?.own(d.type)) { more.draw(ctx, d, W, H); return; }
     const s = d.style;
     if (d.type === 'hline' || d.type === 'hray') {
       const y = Y(d.pts[0].p);
@@ -631,6 +636,7 @@ function createDrawings(env) {
   }
 
   function handles(d, W) {
+    if (more?.own(d.type)) return more.handles(d, W);
     if (d.type === 'hline') {
       const x = X(d.pts[0].t), y = Y(d.pts[0].p);
       return y == null ? [] : [[Math.max(24, Math.min(W - 24, x ?? W / 2)), y]];
@@ -645,14 +651,23 @@ function createDrawings(env) {
     const sel = D.list.get(D.selected);
     if (sel) {
       const hs = handles(sel, W);
-      for (let i = 0; i < hs.length; i++) if (Math.hypot(hs[i][0] - x, hs[i][1] - y) <= tol + 3) return { id: sel.id, part: sel.type === 'hline' ? 'body' : `p${i}` };
+      for (let i = 0; i < hs.length; i++) if (Math.hypot(hs[i][0] - x, hs[i][1] - y) <= tol + 3) return { id: sel.id, part: more?.grip(sel, i) ?? (sel.type === 'hline' ? 'body' : `p${i}`) };
+      const edge = more?.edge(sel, x, y, tol);
+      if (edge) return { id: sel.id, part: edge };
     }
     const items = [...D.list.values()].reverse();
-    for (const d of items) if (shown(d) && near(d, x, y, tol, W)) return { id: d.id, part: 'body' };
-    return null;
+    let under = null;   // a range volume profile not selected, under the pointer: whatever else lies there comes first
+    for (const d of items) {
+      if (!shown(d) || !near(d, x, y, tol, W)) continue;
+      const hit = { id: d.id, part: 'body' };
+      if (!more?.still(hit)) return hit;
+      under ||= hit;
+    }
+    return under;
   }
 
   function near(d, x, y, tol, W) {
+    if (more?.own(d.type)) return more.near(d, x, y, tol, W);
     const s = d.style;
     if (d.type === 'hline' || d.type === 'hray') {
       const ly = Y(d.pts[0].p);
@@ -812,10 +827,10 @@ function createDrawings(env) {
       lockSaved = null;
     }
   }
-  function local(e) {
-    const r = env.el.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top, W: r.width - (env.chart.priceScale('right').width() || 0),
-      H: env.chart.paneSize(0).height };   // the price pane: indicator panes below it are not drawn on
+  function local(e) {   // in the price pane (env.pane: its place and top; indicator panes above and below it are not drawn on)
+    const r = env.el.getBoundingClientRect(), pane = env.pane?.() || { i: 0, top: 0 };
+    return { x: e.clientX - r.left, y: e.clientY - r.top - pane.top, W: r.width - (env.chart.priceScale('right').width() || 0),
+      H: env.chart.paneSize(pane.i).height };
   }
   const tolFor = (e) => (e.pointerType === 'mouse' ? 6 : 14);
 
@@ -836,21 +851,22 @@ function createDrawings(env) {
       return;
     }
     if (D.tool !== 'select') {
+      if (more?.down(e, x, y)) return;   // a stroke, a path or a range: placed there (D.creating.own)
       const pt = pointAt(x, y);
       if (!pt) return;
       lockChart(true);
       e.preventDefault();
       if (D.creating) { D.creating.pts[D.creating.stage] = pt; D.creating.stage += 1; }
       else {
-        const type = D.tool, n = POINTS[type] || 1;
-        D.creating = { id: '_new', type, pts: Array.from({ length: n }, () => ({ ...pt })), style: { ...DRAW_DEFAULTS[type], ...lastStyle(type) }, stage: 1, x, y };
+        const v = more?.tool(D.tool), type = v?.type || D.tool, n = POINTS[type] || 1;   // v: a tool that places another type (a ray: a trend line)
+        D.creating = { id: '_new', type, tool: D.tool, pts: Array.from({ length: n }, () => ({ ...pt })), style: { ...DRAW_DEFAULTS[type], ...lastStyle(type), ...v?.style }, stage: 1, x, y };
       }
       D.down = { x, y };
       prim.update();
       return;
     }
     const hit = hitTest(x, y, tolFor(e));
-    if (!hit) { if (D.selected) select(null); return; }
+    if (!hit || more?.tap(hit, e)) { if (D.selected) select(null); return; }   // tap: a range volume profile not selected: a click selects it, a drag is the chart's
     const d = D.list.get(hit.id);
     select(hit.id);
     if (d.style.locked) return;   // locked: selected, not moved
@@ -867,6 +883,7 @@ function createDrawings(env) {
       return;
     }
     if (!D.creating && !D.drag) { hoverCursor(e); return; }
+    if (D.creating?.own) { more.move(e); return; }
     const { x, y } = local(e);
     if (D.creating) {
       const c = D.creating, n = c.pts.length;
@@ -880,6 +897,7 @@ function createDrawings(env) {
     if (!d) return;
     if (!g.moved && Math.hypot(x - g.x, y - g.y) < 3) return;
     g.moved = true;
+    if (more?.drag(d, g, x)) { prim.update(); return; }   // a range moves by whole bars, its ends to bars
     if (g.part === 'body') {
       const l = ts().coordinateToLogical(x), p = env.series.coordinateToPrice(y), tick = env.tick();
       if (l == null || p == null) return;
@@ -924,6 +942,7 @@ function createDrawings(env) {
       prim.update();
       return;
     }
+    if (D.creating?.own) { more.up(e); return; }
     if (D.creating) {
       const c = D.creating, { x, y } = local(e);
       const dragged = D.down && Math.hypot(x - D.down.x, y - D.down.y) > 6;
@@ -935,11 +954,13 @@ function createDrawings(env) {
       lockChart(false);
       if (n > 1 && c.pts[0].t === c.pts[1].t && c.pts[0].p === c.pts[1].p) { prim.update(); return; }
       if (POSITION[c.type]) c.pts = positionFrom(c.type, c.pts[0]);
+      more?.placed(c);
       const d = { id: newDrawingId(), type: c.type, pts: c.pts, style: stamp(c.style), alert: { on: false, direction: 'cross', repeat: false } };
       setTool('select');
       save(d, null);
       select(d.id);
       if (d.type === 'text') setTimeout(() => env.ui.edit.querySelector('[data-k=text]')?.select(), 0);
+      more?.saved(d);
       return;
     }
     if (!D.drag) { lockChart(false); return; }   // e.g. the second tap of a measurement
@@ -956,7 +977,7 @@ function createDrawings(env) {
     if (D.tool !== 'select') cursor = 'crosshair';
     else if (x >= 0 && y >= 0 && x <= W && y <= H) {
       const hit = hitTest(x, y, 6);
-      if (hit) cursor = D.list.get(hit.id)?.style.locked ? 'pointer' : hit.part === 'body' ? 'move' : 'grab';
+      if (hit) cursor = D.list.get(hit.id)?.style.locked || more?.still(hit) ? 'pointer' : hit.part === 'body' ? 'move' : 'grab';
     }
     if (env.el.style.cursor !== cursor) env.el.style.cursor = cursor;
   }
@@ -973,6 +994,7 @@ function createDrawings(env) {
     // Esc in the drawing's own edit bar (a Text drawing's label, focused once placed): done with it, as anywhere else
     if (e.key === 'Escape' && env.ui.edit?.contains(e.target)) { e.target.blur?.(); letGo(); return; }
     if (e.target.closest('textarea, select, input:not([type=checkbox]):not([type=color]):not([type=button])')) return;   // typing
+    if (more?.key(e)) return;   // Alt+P; a path's Enter and Backspace
     if (e.key === 'Escape') letGo();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && D.selected) { e.preventDefault(); remove(D.selected); }
     else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey))) { e.preventDefault(); redo(); }
@@ -1010,6 +1032,7 @@ function createDrawings(env) {
   // Esc, or a right-click on the chart: the drawing being made, the tool picked, a measure and the selection let go.
   // True if there was one (the right-click then opens no menu).
   function letGo() {
+    if (more?.finish()) return true;   // a path being placed: kept as far as it goes
     const had = !!(D.creating || D.selected || D.tool !== 'select' || D.measure);
     if (D.creating) { D.creating = null; lockChart(false); }
     D.measure = null;
@@ -1032,6 +1055,7 @@ function createDrawings(env) {
   }
   function setTool(t) {
     cancelCreating();
+    more?.picked(t);
     if (t !== 'select' && t !== 'measure') setHidden(false);   // a drawing to be made: drawn as it is made
     D.tool = t;
     if (t !== 'select') select(null);
@@ -1070,7 +1094,7 @@ function createDrawings(env) {
     rect: ['First corner', 'Second corner'], fib: ['Start (100%)', 'End (0%)'], prange: ['From', 'To'],
     channel: ['Start', 'End', 'Width'], fibext: ['Start', 'Middle', 'End'], long: ['Entry', 'Target', 'Stop'], short: ['Entry', 'Target', 'Stop'] };
   function renderPts(d) {
-    const box = env.ui.edit.querySelector('[data-f=pts]'), names = PT_NAMES[d.type] || [];
+    const box = env.ui.edit.querySelector('[data-f=pts]'), names = more?.points(d) || PT_NAMES[d.type] || [];
     if (!D.full || !names.length) { box.replaceChildren(); return; }
     if (box.dataset.for === `${d.id}:${d.type}` && box.contains(document.activeElement)) return;   // being typed in
     box.dataset.for = `${d.id}:${d.type}`;
@@ -1092,9 +1116,9 @@ function createDrawings(env) {
     ed.hidden = !d;
     if (!d) { ed.classList.remove('full'); return; }
     const f = FIELDS[d.type], wide = window.innerWidth >= 760;
-    const small = ['color', 'width', 'dash', 'fontSize', 'qty', ...(wide ? ['text', 'alert', 'tpl', 'tab'] : [])];
+    const small = ['color', 'width', 'dash', 'fontSize', 'qty', ...(wide ? ['text', 'alert', 'tpl', 'tab'] : []), ...(more?.small(d.type, wide) || [])];
     ed.classList.toggle('full', !!D.full);
-    ed.querySelector('.de-title').textContent = TOOL_NAMES[d.type] || 'Drawing';
+    ed.querySelector('.de-title').textContent = nameOf(d);
     ed.querySelectorAll('[data-f]').forEach((el) => {
       const k = el.dataset.f, always = k === 'tpl' || k === 'tpls' || k === 'pts' || k === 'tab';
       el.hidden = (!f.includes(k) && !always) || (k === 'alert' && env.canAlert?.() === false);
@@ -1120,6 +1144,7 @@ function createDrawings(env) {
     lk.title = d.style.locked ? 'Locked: click to unlock' : 'Lock: it can no longer be moved';
     const a = env.alerts().find((x) => x.kind === 'line' && x.params?.drawing === d.id);
     ed.querySelector('.alert-state').textContent = !d.alert?.on ? '' : !a ? '' : a.enabled ? 'armed' : 'fired';
+    more?.edit(d);
   }
   // How often a line's alert fires (its alert's repeat and every_min, as the Alerts dialog's Trigger): once, every time
   // (at most once a minute, so no "once a minute" beside it), or at most once every N minutes, N one of these or typed
@@ -1199,17 +1224,18 @@ function createDrawings(env) {
       d.style = { ...d.style, [k]: n };
     }
     else d.style = { ...d.style, [k]: el.value };
+    more?.edited(d, k);
     prim.update();
     rememberStyle(d);
     clearTimeout(textTimer);
     editFor = d; editBefore = before; editSym = env.symbol();
-    if (['text', 'color', 'number'].includes(el.type)) textTimer = setTimeout(flushEdit, 400); else flushEdit();
+    if (['text', 'textarea', 'color', 'number'].includes(el.type)) textTimer = setTimeout(flushEdit, 400); else flushEdit();
   });
   // Style templates, per tool (TradingView's "Template"): saved on the server, the same on every device.
   const tplKind = (type) => `draw:${type}`;
-  function styleOf(d) {   // a drawing's look: not its text, group, tab, lock or eye
+  function styleOf(d) {   // a drawing's look: not its text, group, tab, lock or eye, nor whether a range goes on or shifts at a roll
     const keep = { ...d.style };
-    for (const k of ['text', 'group', 'tab', 'locked', 'hidden']) delete keep[k];
+    for (const k of ['text', 'group', 'tab', 'locked', 'hidden', 'follow', 'rollShift']) delete keep[k];
     return keep;
   }
   function renderTemplates(d) {
@@ -1227,7 +1253,7 @@ function createDrawings(env) {
       use.dataset.tpl = `a:${n}`;
       row.append(use);
       return row;
-    }) : [Object.assign(document.createElement('small'), { className: 'dim', textContent: `None yet for the ${(TOOL_NAMES[d.type] || 'tool').toLowerCase()}.` })]));
+    }) : [Object.assign(document.createElement('small'), { className: 'dim', textContent: `None yet for the ${nameOf(d).toLowerCase()}.` })]));
   }
   async function useTemplate(v) {
     const d = D.list.get(D.selected), T = env.templates;
@@ -1365,8 +1391,12 @@ function createDrawings(env) {
       const out = [];
       const tag = (p, color) => out.push({ coordinate: () => Y(p) ?? -100, text: () => env.fmt(p), textColor: () => '#ffffff', backColor: () => color, visible: () => Y(p) != null });
       for (const d of D.list.values()) if ((d.type === 'hline' || d.type === 'hray') && d.style.showPrice !== false && shown(d)) tag(d.pts[0].p, d.style.color);
+      more?.axis(tag);   // the range volume profiles' levels
       const sel = D.list.get(D.selected) || D.creating;
-      if (sel && sel.type !== 'hline' && sel.type !== 'hray') sel.pts.forEach((q) => tag(q.p, sel.style.color || '#2962ff'));
+      if (sel && !more?.quiet(sel) && sel.type !== 'hline' && sel.type !== 'hray') {   // (a price two of them share: once)
+        const said = new Set();
+        for (const q of sel.pts) if (!said.has(env.fmt(q.p))) { said.add(env.fmt(q.p)); tag(q.p, sel.style.color || '#2962ff'); }
+      }
       return axisStack.views(prim, out);
     },
     update() { if (this.p) this.p.requestUpdate(); treeSoon(); },
@@ -1378,6 +1408,8 @@ function createDrawings(env) {
   let treeFrame = 0;
   function treeSoon() { if (env.ui.tree && !env.ui.tree.hidden && !treeFrame) treeFrame = requestAnimationFrame(() => { treeFrame = 0; renderTree(); }); }
   function treeDetail(d) {
+    const own = more?.detail(d);
+    if (own) return own;
     const p = d.pts.map((q) => env.fmt(q.p)), text = (d.style.text || '').trim();
     const where = d.type === 'vline' || d.type === 'drange' ? d.pts.map((q) => ax.md.format(q.t)).join(' → ')
       : ['hline', 'hray', 'text', 'long', 'short'].includes(d.type) ? p[0] : `${p[0]} → ${p.at(-1)}`;
@@ -1399,13 +1431,15 @@ function createDrawings(env) {
     const close = el('button', { type: 'button', className: 'dt-b', textContent: '✕', title: 'Close' });
     close.onclick = () => showTree(false);
     const hd = el('div', { className: 'dt-hd' });
-    hd.append(el('b', { textContent: `Drawings · ${env.symbol()}` }), el('small', { textContent: String(list.length) }), el('span', { className: 'grow' }), all, close);
+    const roll = typeof rollShift === 'undefined' ? null : rollShift.treeButton(env.symbol());   // a future's last roll (rollshift.js)
+    hd.append(el('b', { textContent: `Drawings · ${env.symbol()}` }), el('small', { textContent: String(list.length) }), el('span', { className: 'grow' }), ...(roll ? [roll] : []),
+      ...(typeof chartExport === 'undefined' ? [] : [chartExport.treeButton()]), all, close);
     const rows = list.map((d) => {
       const row = el('div', { className: `dt-row${d.id === D.selected ? ' on' : ''}${d.style.hidden ? ' off' : ''}` });
       const sw = el('i', { className: 'dt-sw' });
-      sw.style.background = d.style.color || '#2962ff';
-      const name = el('span', { className: 'dt-name', textContent: TOOL_NAMES[d.type] || d.type });
-      const det = el('span', { className: 'dt-det', textContent: treeDetail(d) });
+      sw.style.background = (d.type === 'callout' ? d.style.fill : d.style.color) || '#2962ff';   // (a callout's color is its text's)
+      const name = el('span', { className: 'dt-name', textContent: nameOf(d) });
+      const det = el('span', { className: 'dt-det', textContent: treeDetail(d), title: treeDetail(d) });
       const btn = (cls, html, title, fn) => { const b = el('button', { type: 'button', className: `dt-b ${cls}`, title, innerHTML: html }); b.onclick = (e) => { e.stopPropagation(); fn(); }; return b; };
       const eye = btn('eye', d.style.hidden ? '◌' : '◉', d.style.hidden ? 'Show' : 'Hide', () => restyle(d, (s) => ({ ...s, hidden: !s.hidden })));
       const lock = btn('lock', d.style.locked ? '🔒' : '🔓', d.style.locked ? 'Unlock' : 'Lock', () => setLocked(d, !d.style.locked));
@@ -1424,7 +1458,7 @@ function createDrawings(env) {
         const share = el('button', { type: 'button', className: 'dt-b', textContent: '⇄', title: 'Show it on every tab' });
         share.onclick = (e) => { e.stopPropagation(); restyle(d, (st) => { const s = { ...st }; delete s.tab; return s; }); };
         row.dataset.id = d.id;
-        row.append(sw, el('span', { className: 'dt-name', textContent: TOOL_NAMES[d.type] || d.type }), el('span', { className: 'dt-det', textContent: treeDetail(d) }), share);
+        row.append(sw, el('span', { className: 'dt-name', textContent: nameOf(d) }), el('span', { className: 'dt-det', textContent: treeDetail(d), title: treeDetail(d) }), share);
         rows.push(row);
       }
     }
@@ -1495,6 +1529,14 @@ function createDrawings(env) {
     if (D.measure) { D.measure.a.l += n; D.measure.b.l += n; }
     if (D.drag && D.drag.l0 != null) D.drag.l0 += n;
   }
-  return { load, onMessage, setTool, shift, update: () => { prim.update(); renderEdit(); }, state: D, prim, parseLevels, timeToLogical, logicalToTime, addHline,
+  // The newer tools and the grouped tool column (drawtools.js); whatever is wrong with them, the tools above work.
+  if (typeof createDrawTools === 'function') {
+    try {
+      more = createDrawTools({ D, env, X, Y, ts, prim, FIELDS, TOOL_NAMES, PT_NAMES, save, select, setTool, setHidden, lockChart, pointAt, local, stamp, lastStyle, label,
+        stroke, timeToLogical, logicalToTime, span, kfmt, renderEdit, flushEdit, shown, remove, undo, newId: newDrawingId });
+      prim.views.push(more.under);   // what draws behind the bars
+    } catch (e) { more = null; console.warn('drawtools', e); }
+  }
+  return { load, onMessage, setTool, shift, nameOf, points: PT_NAMES, barsChanged: () => more?.stale(), replayed: () => more?.step(), ibkr: () => !!more?.ibkr(), rangeBox: (d) => more?.box(d) ?? null, update: () => { prim.update(); renderEdit(); }, state: D, prim, parseLevels, timeToLogical, logicalToTime, addHline,
     select, letGo, showTree, templatesChanged: () => { const d = D.list.get(D.selected); if (d) renderTemplates(d); } };
 }

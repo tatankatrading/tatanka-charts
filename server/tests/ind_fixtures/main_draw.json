@@ -1,0 +1,4753 @@
+{
+"panes": {
+"ichimoku": [
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"legend": [
+[
+[
+"RSI 14 3",
+"#8f978f"
+],
+[
+"36.78",
+"#b39ddb"
+],
+[
+"38.94",
+"#ff9800"
+]
+],
+[
+[
+"MACD 12 26 9",
+"#8f978f"
+],
+[
+"-1.5182",
+"#4fc3f7"
+],
+[
+"-1.1431",
+"#ff9800"
+],
+[
+"-0.3751",
+"#ff5252"
+]
+],
+[
+[
+"Stochastics 14 3 7",
+"#8f978f"
+],
+[
+"8.05",
+"#4fc3f7"
+],
+[
+"29.39",
+"#ff9800"
+]
+],
+[
+[
+"StochRSI 14",
+"#8f978f"
+],
+[
+"0.00",
+"#b39ddb"
+]
+],
+[
+[
+"Williams %R 14",
+"#8f978f"
+],
+[
+"-94.59",
+"#4fc3f7"
+]
+],
+[
+[
+"CCI 14",
+"#8f978f"
+],
+[
+"-160.25",
+"#ffb74d"
+]
+],
+[
+[
+"Momentum 14",
+"#8f978f"
+],
+[
+"-8.25",
+"#4fc3f7"
+]
+],
+[
+[
+"ROC 14",
+"#8f978f"
+],
+[
+"-0.12",
+"#4fc3f7"
+]
+]
+],
+"levels": [
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"series": [
+{
+"last": [
+{
+"time": 1794874800,
+"value": 43.20283074614202
+},
+{
+"time": 1794875100,
+"value": 38.66977674261603
+},
+{
+"time": 1794875400,
+"value": 40.17207039706736
+},
+{
+"time": 1794875700,
+"value": 36.77656677010119
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 70
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 30
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#b39ddb",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 45.43231626021283
+},
+{
+"time": 1794875100,
+"value": 42.05104650141443
+},
+{
+"time": 1794875400,
+"value": 41.111558449240896
+},
+{
+"time": 1794875700,
+"value": 38.94406260967104
+}
+],
+"lines": [],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#ff9800",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"color": "#00b4ff99",
+"time": 1794874800,
+"value": 0.04425582546421447
+},
+{
+"color": "#ff525299",
+"time": 1794875100,
+"value": -0.1586202818756799
+},
+{
+"color": "#ff525299",
+"time": 1794875400,
+"value": -0.23652756563272614
+},
+{
+"color": "#ff525299",
+"time": 1794875700,
+"value": -0.37507343268933857
+}
+],
+"lines": [],
+"o": {
+"lastValueVisible": false,
+"priceFormat": {
+"minMove": 9.999999999999999e-05,
+"precision": 4,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 2,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Histogram"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -0.9062996758302688
+},
+{
+"time": 1794875100,
+"value": -1.1488308536390832
+},
+{
+"time": 1794875400,
+"value": -1.285870028804311
+},
+{
+"time": 1794875700,
+"value": -1.5181842540332582
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 9.999999999999999e-05,
+"precision": 4,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 2,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -0.9505555012944833
+},
+{
+"time": 1794875100,
+"value": -0.9902105717634033
+},
+{
+"time": 1794875400,
+"value": -1.0493424631715849
+},
+{
+"time": 1794875700,
+"value": -1.1431108213439196
+}
+],
+"lines": [],
+"o": {
+"color": "#ff9800",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 9.999999999999999e-05,
+"precision": 4,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 2,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 44.00000000000003
+},
+{
+"time": 1794875100,
+"value": 23.416666666666696
+},
+{
+"time": 1794875400,
+"value": 11.583333333333362
+},
+{
+"time": 1794875700,
+"value": 8.05180180180183
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 20
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 80
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 3,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 33.679653679653825
+},
+{
+"time": 1794875100,
+"value": 31.882034632034777
+},
+{
+"time": 1794875400,
+"value": 31.09523809523824
+},
+{
+"time": 1794875700,
+"value": 29.38835263835278
+}
+],
+"lines": [],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#ff9800",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 3,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 0.25772121148817784
+},
+{
+"time": 1794875100,
+"value": 0
+},
+{
+"time": 1794875400,
+"value": 0.11415409860033576
+},
+{
+"time": 1794875700,
+"value": 0
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0.2
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0.5
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0.8
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 1,
+"minValue": 0
+}
+},
+"color": "#b39ddb",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 4,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -84
+},
+{
+"time": 1794875100,
+"value": -93.75
+},
+{
+"time": 1794875400,
+"value": -87.5
+},
+{
+"time": 1794875700,
+"value": -94.5945945945946
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": -25
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": -75
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 0,
+"minValue": -100
+}
+},
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 5,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -81.52610441752043
+},
+{
+"time": 1794875100,
+"value": -157.78331257766686
+},
+{
+"time": 1794875400,
+"value": -143.45006485076888
+},
+{
+"time": 1794875700,
+"value": -160.25157232696236
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 200
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 100
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": -100
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": -200
+}
+],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 6,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -1.25
+},
+{
+"time": 1794875100,
+"value": -6
+},
+{
+"time": 1794875400,
+"value": -4.5
+},
+{
+"time": 1794875700,
+"value": -8.25
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0
+}
+],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 7,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -0.01844405916854181
+},
+{
+"time": 1794875100,
+"value": -0.08849883845274531
+},
+{
+"time": 1794875400,
+"value": -0.06638392033929559
+},
+{
+"time": 1794875700,
+"value": -0.12166795708439332
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 0
+}
+],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 8,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+}
+]
+},
+"panes2": {
+"ichimoku": [
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"legend": [
+[
+[
+"ADX 14",
+"#8f978f"
+],
+[
+"17.81",
+"#ffd54f"
+],
+[
+"12.66",
+"#00b4ff"
+],
+[
+"24.99",
+"#ff5252"
+]
+],
+[
+[
+"ATR 14",
+"#8f978f"
+],
+[
+"2.48",
+"#ffb74d"
+]
+],
+[
+[
+"OBV",
+"#8f978f"
+],
+[
+"-6,559",
+"#4fc3f7"
+]
+],
+[
+[
+"MFI 14",
+"#8f978f"
+],
+[
+"28.45",
+"#b39ddb"
+]
+],
+[
+[
+"Rel. volume 10",
+"#8f978f"
+],
+[
+"1.26",
+"#90a4ae"
+]
+],
+[
+[
+"Cum. delta",
+"#8f978f"
+],
+[
+"+266",
+"#ff5252"
+]
+],
+[
+[
+"COT",
+"#8f978f"
+],
+[
+"Commercials \u2212120.0K",
+"#ef5350"
+],
+[
+"Large specs +90.0K",
+"#66bb6a"
+],
+[
+"Small traders +30.0K",
+"#42a5f5"
+]
+]
+],
+"levels": [
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"series": [
+{
+"last": [
+{
+"time": 1794874800,
+"value": 15.22438835617015
+},
+{
+"time": 1794875100,
+"value": 15.967535172337453
+},
+{
+"time": 1794875400,
+"value": 16.657600073064234
+},
+{
+"time": 1794875700,
+"value": 17.80658699316712
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 25
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 75
+}
+],
+"o": {
+"color": "#ffd54f",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 15.82866027093221
+},
+{
+"time": 1794875100,
+"value": 14.377264067363472
+},
+{
+"time": 1794875400,
+"value": 13.750570656848533
+},
+{
+"time": 1794875700,
+"value": 12.660959326740079
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 19.748874246257945
+},
+{
+"time": 1794875100,
+"value": 24.286076592927365
+},
+{
+"time": 1794875400,
+"value": 23.22746599102585
+},
+{
+"time": 1794875700,
+"value": 24.988765810725305
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 2.476454057136882
+},
+{
+"time": 1794875100,
+"value": 2.531707338769962
+},
+{
+"time": 1794875400,
+"value": 2.4580139574292503
+},
+{
+"time": 1794875700,
+"value": 2.4788701033271607
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 2,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -5513
+},
+{
+"time": 1794875100,
+"value": -6139
+},
+{
+"time": 1794875400,
+"value": -5901
+},
+{
+"time": 1794875700,
+"value": -6559
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 3,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 57.96294585491102
+},
+{
+"time": 1794875100,
+"value": 45.83858617308973
+},
+{
+"time": 1794875400,
+"value": 40.023758166016776
+},
+{
+"time": 1794875700,
+"value": 28.4474516269038
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 20
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 80
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#b39ddb",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 4,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 0.32270916334661354
+},
+{
+"time": 1794875100,
+"value": 0.7041619797525309
+},
+{
+"time": 1794875400,
+"value": 0.576271186440678
+},
+{
+"time": 1794875700,
+"value": 1.2581261950286806
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 1
+}
+],
+"o": {
+"color": "#90a4aeaa",
+"lastValueVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 5,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Histogram"
+},
+{
+"last": [
+{
+"close": 227,
+"high": 269,
+"low": 227,
+"open": 269,
+"time": 1794874800
+},
+{
+"close": 289,
+"high": 289,
+"low": 227,
+"open": 227,
+"time": 1794875100
+},
+{
+"close": 320,
+"high": 320,
+"low": 289,
+"open": 289,
+"time": 1794875400
+},
+{
+"close": 266,
+"high": 320,
+"low": 266,
+"open": 320,
+"time": 1794875700
+}
+],
+"lines": [],
+"o": {
+"borderVisible": false,
+"downColor": "#ff5252",
+"lastValueVisible": true,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"upColor": "#00b4ff",
+"visible": true,
+"wickVisible": false
+},
+"pane": 6,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Candlestick"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": -120000
+},
+{
+"time": 1794875100,
+"value": -120000
+},
+{
+"time": 1794875400,
+"value": -120000
+},
+{
+"time": 1794875700,
+"value": -120000
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 1,
+"lineWidth": 1,
+"price": 0
+}
+],
+"o": {
+"color": "#ef5350",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 1,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 7,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 90000
+},
+{
+"time": 1794875100,
+"value": 90000
+},
+{
+"time": 1794875400,
+"value": 90000
+},
+{
+"time": 1794875700,
+"value": 90000
+}
+],
+"lines": [],
+"o": {
+"color": "#66bb6a",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 1,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 7,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 30000
+},
+{
+"time": 1794875100,
+"value": 30000
+},
+{
+"time": 1794875400,
+"value": 30000
+},
+{
+"time": 1794875700,
+"value": 30000
+}
+],
+"lines": [],
+"o": {
+"color": "#42a5f5",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 1,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 7,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+}
+]
+},
+"picked": {
+"ichimoku": [
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"legend": [
+[
+[
+"EMA 9",
+"#8f978f"
+],
+[
+"6775.48",
+"#ffb74d"
+]
+],
+[
+[
+"EMA 50",
+"#8f978f"
+],
+[
+"6779.61",
+"#ff00ff"
+]
+],
+[
+[
+"EMA 200",
+"#8f978f"
+],
+[
+"6790.31",
+"#aed581"
+]
+],
+[
+[
+"Bollinger 20 2.5",
+"#8f978f"
+],
+[
+"6782.58",
+"#00ff00"
+],
+[
+"6777.32",
+"#00ff00"
+],
+[
+"6772.07",
+"#00ff00"
+]
+],
+[
+[
+"RSI 7 2",
+"#8f978f"
+],
+[
+"30.00",
+"#ff0000"
+],
+[
+"32.05",
+"#ff9800"
+]
+],
+[
+[
+"Pivots Weekly",
+"#8f978f"
+],
+[
+"6792.67",
+"#ffd54f"
+],
+[
+"6798.08",
+"#ff5252"
+],
+[
+"6808.42",
+"#ff5252"
+],
+[
+"6824.17",
+"#ff5252"
+],
+[
+"6782.33",
+"#00b4ff"
+],
+[
+"6776.92",
+"#00b4ff"
+],
+[
+"6761.17",
+"#00b4ff"
+]
+],
+[
+[
+"Cum. delta (no reset)",
+"#8f978f"
+],
+[
+"+982",
+"#ff5252"
+]
+]
+],
+"levels": [
+null,
+null,
+null,
+null,
+null,
+[
+{
+"color": "#ffd54f",
+"i": 0,
+"label": "PP",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 1,
+"label": "R1",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 2,
+"label": "R2",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 3,
+"label": "R3",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 4,
+"label": "S1",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 5,
+"label": "S2",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 6,
+"label": "S3",
+"width": 1
+}
+],
+null
+],
+"series": [
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6777.457810667939
+},
+{
+"time": 1794875100,
+"value": 6776.7162485343515
+},
+{
+"time": 1794875400,
+"value": 6776.222998827482
+},
+{
+"time": 1794875700,
+"value": 6775.478399061986
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6780.3871399780255
+},
+{
+"time": 1794875100,
+"value": 6780.126859978887
+},
+{
+"time": 1794875400,
+"value": 6779.896394881676
+},
+{
+"time": 1794875700,
+"value": 6779.606340180435
+}
+],
+"lines": [],
+"o": {
+"color": "#ff00ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6790.821685493145
+},
+{
+"time": 1794875100,
+"value": 6790.651817975801
+},
+{
+"time": 1794875400,
+"value": 6790.488615806888
+},
+{
+"time": 1794875700,
+"value": 6790.30962460483
+}
+],
+"lines": [],
+"o": {
+"color": "#aed581",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": false
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6781.700172371216
+},
+{
+"time": 1794875100,
+"value": 6782.1804859400545
+},
+{
+"time": 1794875400,
+"value": 6782.263964343945
+},
+{
+"time": 1794875700,
+"value": 6782.580577394539
+}
+],
+"lines": [],
+"o": {
+"color": "#00ff00",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.1875
+},
+{
+"time": 1794875100,
+"value": 6777.9375
+},
+{
+"time": 1794875400,
+"value": 6777.675
+},
+{
+"time": 1794875700,
+"value": 6777.325
+}
+],
+"lines": [],
+"o": {
+"color": "#00ff00",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6774.674827628784
+},
+{
+"time": 1794875100,
+"value": 6773.6945140599455
+},
+{
+"time": 1794875400,
+"value": 6773.086035656055
+},
+{
+"time": 1794875700,
+"value": 6772.06942260546
+}
+],
+"lines": [],
+"o": {
+"color": "#00ff00",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 40.7437461489596
+},
+{
+"time": 1794875100,
+"value": 32.68995777265107
+},
+{
+"time": 1794875400,
+"value": 35.97127620381454
+},
+{
+"time": 1794875700,
+"value": 29.999570624205262
+}
+],
+"lines": [
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 70
+},
+{
+"axisLabelVisible": false,
+"color": "#8f978f",
+"lineStyle": 2,
+"lineWidth": 1,
+"price": 30
+}
+],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#ff0000",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": {
+"scaleMargins": {
+"bottom": 0.08,
+"top": 0.08
+}
+},
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 44.1633133417276
+},
+{
+"time": 1794875100,
+"value": 36.51440962900992
+},
+{
+"time": 1794875400,
+"value": 36.15232067887966
+},
+{
+"time": 1794875700,
+"value": 32.05048730909673
+}
+],
+"lines": [],
+"o": {
+"autoscaleInfoProvider": {
+"priceRange": {
+"maxValue": 100,
+"minValue": 0
+}
+},
+"color": "#ff9800",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.01,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 1,
+"prims": [],
+"scale": null,
+"stretch": 0.5,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6792.666666666667
+},
+{
+"time": 1794875100,
+"value": 6792.666666666667
+},
+{
+"time": 1794875400,
+"value": 6792.666666666667
+},
+{
+"time": 1794875700,
+"value": 6792.666666666667
+}
+],
+"lines": [],
+"o": {
+"color": "#ffd54f",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [
+"IndLevelsPrimitive"
+],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6798.083333333334
+},
+{
+"time": 1794875100,
+"value": 6798.083333333334
+},
+{
+"time": 1794875400,
+"value": 6798.083333333334
+},
+{
+"time": 1794875700,
+"value": 6798.083333333334
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6808.416666666667
+},
+{
+"time": 1794875100,
+"value": 6808.416666666667
+},
+{
+"time": 1794875400,
+"value": 6808.416666666667
+},
+{
+"time": 1794875700,
+"value": 6808.416666666667
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6824.166666666667
+},
+{
+"time": 1794875100,
+"value": 6824.166666666667
+},
+{
+"time": 1794875400,
+"value": 6824.166666666667
+},
+{
+"time": 1794875700,
+"value": 6824.166666666667
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6782.333333333334
+},
+{
+"time": 1794875100,
+"value": 6782.333333333334
+},
+{
+"time": 1794875400,
+"value": 6782.333333333334
+},
+{
+"time": 1794875700,
+"value": 6782.333333333334
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6776.916666666667
+},
+{
+"time": 1794875100,
+"value": 6776.916666666667
+},
+{
+"time": 1794875400,
+"value": 6776.916666666667
+},
+{
+"time": 1794875700,
+"value": 6776.916666666667
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6761.166666666667
+},
+{
+"time": 1794875100,
+"value": 6761.166666666667
+},
+{
+"time": 1794875400,
+"value": 6761.166666666667
+},
+{
+"time": 1794875700,
+"value": 6761.166666666667
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"close": 943,
+"high": 985,
+"low": 943,
+"open": 985,
+"time": 1794874800
+},
+{
+"close": 1005,
+"high": 1005,
+"low": 943,
+"open": 943,
+"time": 1794875100
+},
+{
+"close": 1036,
+"high": 1036,
+"low": 1005,
+"open": 1005,
+"time": 1794875400
+},
+{
+"close": 982,
+"high": 1036,
+"low": 982,
+"open": 1036,
+"time": 1794875700
+}
+],
+"lines": [],
+"o": {
+"borderVisible": false,
+"downColor": "#ff5252",
+"lastValueVisible": true,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"upColor": "#00b4ff",
+"visible": true,
+"wickVisible": false
+},
+"pane": 2,
+"prims": [
+"PaneLabelPrimitive"
+],
+"scale": null,
+"stretch": 0.5,
+"type": "Candlestick"
+}
+]
+},
+"price": {
+"ichimoku": [
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"legend": [
+[
+[
+"EMA 21",
+"#8f978f"
+],
+[
+"6777.02",
+"#ffb74d"
+]
+],
+[
+[
+"EMA 21",
+"#8f978f"
+],
+[
+"6777.02",
+"#4fc3f7"
+]
+],
+[
+[
+"SMA 50",
+"#8f978f"
+],
+[
+"6779.72",
+"#ce93d8"
+]
+],
+[
+[
+"WMA 14",
+"#8f978f"
+],
+[
+"6775.87",
+"#80deea"
+]
+],
+[
+[
+"HMA 21",
+"#8f978f"
+],
+[
+"6774.99",
+"#f06292"
+]
+],
+[
+[
+"VWMA 14",
+"#8f978f"
+],
+[
+"6776.43",
+"#ffd54f"
+]
+],
+[
+[
+"DEMA 14",
+"#8f978f"
+],
+[
+"6774.59",
+"#a1887f"
+]
+],
+[
+[
+"TEMA 14",
+"#8f978f"
+],
+[
+"6773.99",
+"#e57373"
+]
+],
+[
+[
+"SMMA 14",
+"#8f978f"
+],
+[
+"6777.58",
+"#ba68c8"
+]
+],
+[
+[
+"Bollinger 14 2",
+"#8f978f"
+],
+[
+"6780.86",
+"#ffb74d"
+],
+[
+"6776.68",
+"#ffb74d"
+],
+[
+"6772.50",
+"#ffb74d"
+]
+]
+],
+"levels": [
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null,
+null
+],
+"series": [
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.19381700901
+},
+{
+"time": 1794875100,
+"value": 6777.789833644554
+},
+{
+"time": 1794875400,
+"value": 6777.468030585958
+},
+{
+"time": 1794875700,
+"value": 6777.01639144178
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.19381700901
+},
+{
+"time": 1794875100,
+"value": 6777.789833644554
+},
+{
+"time": 1794875400,
+"value": 6777.468030585958
+},
+{
+"time": 1794875700,
+"value": 6777.01639144178
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6780.23
+},
+{
+"time": 1794875100,
+"value": 6780.075
+},
+{
+"time": 1794875400,
+"value": 6779.935
+},
+{
+"time": 1794875700,
+"value": 6779.72
+}
+],
+"lines": [],
+"o": {
+"color": "#ce93d8",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6777.519047619047
+},
+{
+"time": 1794875100,
+"value": 6776.95
+},
+{
+"time": 1794875400,
+"value": 6776.504761904762
+},
+{
+"time": 1794875700,
+"value": 6775.869047619048
+}
+],
+"lines": [],
+"o": {
+"color": "#80deea",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6776.855173160174
+},
+{
+"time": 1794875100,
+"value": 6776.404025974026
+},
+{
+"time": 1794875400,
+"value": 6775.7893290043285
+},
+{
+"time": 1794875700,
+"value": 6774.994372294372
+}
+],
+"lines": [],
+"o": {
+"color": "#f06292",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.131846081209
+},
+{
+"time": 1794875100,
+"value": 6777.499278499278
+},
+{
+"time": 1794875400,
+"value": 6777.294182802757
+},
+{
+"time": 1794875700,
+"value": 6776.433140482399
+}
+],
+"lines": [],
+"o": {
+"color": "#ffd54f",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6776.970638592682
+},
+{
+"time": 1794875100,
+"value": 6776.078970670733
+},
+{
+"time": 1794875400,
+"value": 6775.492269508544
+},
+{
+"time": 1794875700,
+"value": 6774.593951399905
+}
+],
+"lines": [],
+"o": {
+"color": "#a1887f",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6777.0440990031875
+},
+{
+"time": 1794875100,
+"value": 6775.83210693707
+},
+{
+"time": 1794875400,
+"value": 6775.112685004897
+},
+{
+"time": 1794875700,
+"value": 6773.985784643423
+}
+],
+"lines": [],
+"o": {
+"color": "#e57373",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.609284110927
+},
+{
+"time": 1794875100,
+"value": 6778.262192388718
+},
+{
+"time": 1794875400,
+"value": 6777.975607218095
+},
+{
+"time": 1794875700,
+"value": 6777.584492416803
+}
+],
+"lines": [],
+"o": {
+"color": "#ba68c8",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6781.148718991992
+},
+{
+"time": 1794875100,
+"value": 6781.251872343476
+},
+{
+"time": 1794875400,
+"value": 6781.243067315711
+},
+{
+"time": 1794875700,
+"value": 6780.85515825887
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.017857142857
+},
+{
+"time": 1794875100,
+"value": 6777.589285714285
+},
+{
+"time": 1794875400,
+"value": 6777.267857142857
+},
+{
+"time": 1794875700,
+"value": 6776.678571428572
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6774.886995293722
+},
+{
+"time": 1794875100,
+"value": 6773.926699085095
+},
+{
+"time": 1794875400,
+"value": 6773.292646970002
+},
+{
+"time": 1794875700,
+"value": 6772.501984598273
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+}
+]
+},
+"price2": {
+"ichimoku": [
+null,
+null,
+null,
+null,
+{
+"colorA": "#43a047",
+"colorB": "#ef5350"
+},
+null,
+null,
+null,
+null
+],
+"legend": [
+[
+[
+"Keltner 10 1.5",
+"#8f978f"
+],
+[
+"6779.72",
+"#4dd0e1"
+],
+[
+"6776.08",
+"#4dd0e1"
+],
+[
+"6772.45",
+"#4dd0e1"
+]
+],
+[
+[
+"Donchian 14",
+"#8f978f"
+],
+[
+"6781.25",
+"#90caf9"
+],
+[
+"6776.63",
+"#90caf9"
+],
+[
+"6772.00",
+"#90caf9"
+]
+],
+[
+[
+"Parabolic SAR 0.02 0.02 0.2",
+"#8f978f"
+],
+[
+"6779.86",
+"#e0e0e0"
+]
+],
+[
+[
+"SuperTrend 10 3",
+"#8f978f"
+],
+[
+"6780.86",
+"#ff5252"
+]
+],
+[
+[
+"Ichimoku 9 26 52 26",
+"#8f978f"
+],
+[
+"6775.88",
+"#2962ff"
+],
+[
+"6776.63",
+"#b71c1c"
+],
+[
+"6780.69",
+"#43a047"
+],
+[
+"6786.00",
+"#ef5350"
+]
+],
+[
+[
+"Pivots Daily",
+"#8f978f"
+],
+[
+"6792.08",
+"#ffd54f"
+],
+[
+"6808.42",
+"#ff5252"
+],
+[
+"6837.33",
+"#ff5252"
+],
+[
+"6882.58",
+"#ff5252"
+],
+[
+"6763.17",
+"#00b4ff"
+],
+[
+"6746.83",
+"#00b4ff"
+],
+[
+"6701.58",
+"#00b4ff"
+]
+],
+[
+[
+"Camarilla Daily",
+"#8f978f"
+],
+[
+"6783.65",
+"#ff5252"
+],
+[
+"6787.80",
+"#ff5252"
+],
+[
+"6791.94",
+"#ff5252"
+],
+[
+"6804.39",
+"#ff5252"
+],
+[
+"6775.35",
+"#00b4ff"
+],
+[
+"6771.20",
+"#00b4ff"
+],
+[
+"6767.06",
+"#00b4ff"
+],
+[
+"6754.61",
+"#00b4ff"
+]
+],
+[
+[
+"Regression 35 2",
+"#8f978f"
+],
+[
+"6775.57",
+"#4fc3f7"
+],
+[
+"6779.18",
+"#4fc3f7"
+],
+[
+"6771.95",
+"#4fc3f7"
+]
+],
+[
+[
+"Volume MA 14",
+"#8f978f"
+],
+[
+"461",
+"#ffb74d"
+]
+]
+],
+"levels": [
+null,
+null,
+null,
+null,
+null,
+[
+{
+"color": "#ffd54f",
+"i": 0,
+"label": "PP",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 1,
+"label": "R1",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 2,
+"label": "R2",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 3,
+"label": "R3",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 4,
+"label": "S1",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 5,
+"label": "S2",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 6,
+"label": "S3",
+"width": 1
+}
+],
+[
+{
+"color": "#ff5252",
+"i": 0,
+"label": "R1",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 1,
+"label": "R2",
+"width": 1
+},
+{
+"color": "#ff5252",
+"i": 2,
+"label": "R3",
+"width": 2
+},
+{
+"color": "#ff5252",
+"i": 3,
+"label": "R4",
+"width": 2
+},
+{
+"color": "#00b4ff",
+"i": 4,
+"label": "S1",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 5,
+"label": "S2",
+"width": 1
+},
+{
+"color": "#00b4ff",
+"i": 6,
+"label": "S3",
+"width": 2
+},
+{
+"color": "#00b4ff",
+"i": 7,
+"label": "S4",
+"width": 2
+}
+],
+null,
+null
+],
+"series": [
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6781.270833333332
+},
+{
+"time": 1794875100,
+"value": 6781.029166666664
+},
+{
+"time": 1794875400,
+"value": 6780.33333333333
+},
+{
+"time": 1794875700,
+"value": 6779.72083333333
+}
+],
+"lines": [],
+"o": {
+"color": "#4dd0e1",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6777.483333333332
+},
+{
+"time": 1794875100,
+"value": 6777.091666666664
+},
+{
+"time": 1794875400,
+"value": 6776.58333333333
+},
+{
+"time": 1794875700,
+"value": 6776.08333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#4dd0e1",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6773.695833333331
+},
+{
+"time": 1794875100,
+"value": 6773.154166666664
+},
+{
+"time": 1794875400,
+"value": 6772.83333333333
+},
+{
+"time": 1794875700,
+"value": 6772.4458333333305
+}
+],
+"lines": [],
+"o": {
+"color": "#4dd0e1",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6781.25
+},
+{
+"time": 1794875100,
+"value": 6781.25
+},
+{
+"time": 1794875400,
+"value": 6781.25
+},
+{
+"time": 1794875700,
+"value": 6781.25
+}
+],
+"lines": [],
+"o": {
+"color": "#90caf9",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.125
+},
+{
+"time": 1794875100,
+"value": 6777.25
+},
+{
+"time": 1794875400,
+"value": 6777.25
+},
+{
+"time": 1794875700,
+"value": 6776.625
+}
+],
+"lines": [],
+"o": {
+"color": "#90caf9",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6775
+},
+{
+"time": 1794875100,
+"value": 6773.25
+},
+{
+"time": 1794875400,
+"value": 6773.25
+},
+{
+"time": 1794875700,
+"value": 6772
+}
+],
+"lines": [],
+"o": {
+"color": "#90caf9",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6780.536514880399
+},
+{
+"time": 1794875100,
+"value": 6780.4257845827915
+},
+{
+"time": 1794875400,
+"value": 6780.13875319948
+},
+{
+"time": 1794875700,
+"value": 6779.863203071501
+}
+],
+"lines": [],
+"o": {
+"color": "#e0e0e0",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 2,
+"pointMarkersRadius": 1.5,
+"pointMarkersVisible": true,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800
+},
+{
+"time": 1794875100
+},
+{
+"time": 1794875400
+},
+{
+"time": 1794875700
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6783.145056835773
+},
+{
+"time": 1794875100,
+"value": 6782.596062149861
+},
+{
+"time": 1794875400,
+"value": 6781.398955934874
+},
+{
+"time": 1794875700,
+"value": 6780.859060341387
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6777.625
+},
+{
+"time": 1794875100,
+"value": 6776.75
+},
+{
+"time": 1794875400,
+"value": 6776.5
+},
+{
+"time": 1794875700,
+"value": 6775.875
+}
+],
+"lines": [],
+"o": {
+"color": "#2962ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [
+"IchimokuPrimitive"
+],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6778.5
+},
+{
+"time": 1794875100,
+"value": 6777.25
+},
+{
+"time": 1794875400,
+"value": 6777.25
+},
+{
+"time": 1794875700,
+"value": 6776.625
+}
+],
+"lines": [],
+"o": {
+"color": "#b71c1c",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6782.0625
+},
+{
+"time": 1794875100,
+"value": 6780.9375
+},
+{
+"time": 1794875400,
+"value": 6780.9375
+},
+{
+"time": 1794875700,
+"value": 6780.6875
+}
+],
+"lines": [],
+"o": {
+"color": "#43a047",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6787.375
+},
+{
+"time": 1794875100,
+"value": 6786.25
+},
+{
+"time": 1794875400,
+"value": 6786.25
+},
+{
+"time": 1794875700,
+"value": 6786
+}
+],
+"lines": [],
+"o": {
+"color": "#ef5350",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800
+},
+{
+"time": 1794875100
+},
+{
+"time": 1794875400
+},
+{
+"time": 1794875700
+}
+],
+"lines": [],
+"o": {
+"color": "#43a047",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6792.083333333333
+},
+{
+"time": 1794875100,
+"value": 6792.083333333333
+},
+{
+"time": 1794875400,
+"value": 6792.083333333333
+},
+{
+"time": 1794875700,
+"value": 6792.083333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#ffd54f",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [
+"IndLevelsPrimitive"
+],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6808.416666666666
+},
+{
+"time": 1794875100,
+"value": 6808.416666666666
+},
+{
+"time": 1794875400,
+"value": 6808.416666666666
+},
+{
+"time": 1794875700,
+"value": 6808.416666666666
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6837.333333333333
+},
+{
+"time": 1794875100,
+"value": 6837.333333333333
+},
+{
+"time": 1794875400,
+"value": 6837.333333333333
+},
+{
+"time": 1794875700,
+"value": 6837.333333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6882.583333333333
+},
+{
+"time": 1794875100,
+"value": 6882.583333333333
+},
+{
+"time": 1794875400,
+"value": 6882.583333333333
+},
+{
+"time": 1794875700,
+"value": 6882.583333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6763.166666666666
+},
+{
+"time": 1794875100,
+"value": 6763.166666666666
+},
+{
+"time": 1794875400,
+"value": 6763.166666666666
+},
+{
+"time": 1794875700,
+"value": 6763.166666666666
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6746.833333333333
+},
+{
+"time": 1794875100,
+"value": 6746.833333333333
+},
+{
+"time": 1794875400,
+"value": 6746.833333333333
+},
+{
+"time": 1794875700,
+"value": 6746.833333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6701.583333333333
+},
+{
+"time": 1794875100,
+"value": 6701.583333333333
+},
+{
+"time": 1794875400,
+"value": 6701.583333333333
+},
+{
+"time": 1794875700,
+"value": 6701.583333333333
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6783.647916666667
+},
+{
+"time": 1794875100,
+"value": 6783.647916666667
+},
+{
+"time": 1794875400,
+"value": 6783.647916666667
+},
+{
+"time": 1794875700,
+"value": 6783.647916666667
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [
+"IndLevelsPrimitive"
+],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6787.795833333334
+},
+{
+"time": 1794875100,
+"value": 6787.795833333334
+},
+{
+"time": 1794875400,
+"value": 6787.795833333334
+},
+{
+"time": 1794875700,
+"value": 6787.795833333334
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6791.94375
+},
+{
+"time": 1794875100,
+"value": 6791.94375
+},
+{
+"time": 1794875400,
+"value": 6791.94375
+},
+{
+"time": 1794875700,
+"value": 6791.94375
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6804.3875
+},
+{
+"time": 1794875100,
+"value": 6804.3875
+},
+{
+"time": 1794875400,
+"value": 6804.3875
+},
+{
+"time": 1794875700,
+"value": 6804.3875
+}
+],
+"lines": [],
+"o": {
+"color": "#ff5252",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6775.352083333333
+},
+{
+"time": 1794875100,
+"value": 6775.352083333333
+},
+{
+"time": 1794875400,
+"value": 6775.352083333333
+},
+{
+"time": 1794875700,
+"value": 6775.352083333333
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6771.204166666666
+},
+{
+"time": 1794875100,
+"value": 6771.204166666666
+},
+{
+"time": 1794875400,
+"value": 6771.204166666666
+},
+{
+"time": 1794875700,
+"value": 6771.204166666666
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6767.05625
+},
+{
+"time": 1794875100,
+"value": 6767.05625
+},
+{
+"time": 1794875400,
+"value": 6767.05625
+},
+{
+"time": 1794875700,
+"value": 6767.05625
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6754.6125
+},
+{
+"time": 1794875100,
+"value": 6754.6125
+},
+{
+"time": 1794875400,
+"value": 6754.6125
+},
+{
+"time": 1794875700,
+"value": 6754.6125
+}
+],
+"lines": [],
+"o": {
+"color": "#00b4ff",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": false,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6776.046218487395
+},
+{
+"time": 1794875100,
+"value": 6775.886764705882
+},
+{
+"time": 1794875400,
+"value": 6775.72731092437
+},
+{
+"time": 1794875700,
+"value": 6775.567857142857
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6779.662884093729
+},
+{
+"time": 1794875100,
+"value": 6779.503430312217
+},
+{
+"time": 1794875400,
+"value": 6779.343976530704
+},
+{
+"time": 1794875700,
+"value": 6779.184522749191
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 6772.429552881061
+},
+{
+"time": 1794875100,
+"value": 6772.270099099548
+},
+{
+"time": 1794875400,
+"value": 6772.1106453180355
+},
+{
+"time": 1794875700,
+"value": 6771.951191536523
+}
+],
+"lines": [],
+"o": {
+"color": "#4fc3f7",
+"crosshairMarkerVisible": false,
+"lastValueVisible": true,
+"lineStyle": 2,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 1,
+"pointMarkersVisible": false,
+"priceFormat": {
+"minMove": 0.25,
+"precision": 2,
+"type": "price"
+},
+"priceLineVisible": false,
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+},
+{
+"last": [
+{
+"time": 1794874800,
+"value": 435.27755381538043
+},
+{
+"time": 1794875100,
+"value": 460.7072133066631
+},
+{
+"time": 1794875400,
+"value": 431.01291819910807
+},
+{
+"time": 1794875700,
+"value": 461.277862439227
+}
+],
+"lines": [],
+"o": {
+"color": "#ffb74d",
+"crosshairMarkerVisible": false,
+"lastValueVisible": false,
+"lineStyle": 0,
+"lineType": 0,
+"lineVisible": true,
+"lineWidth": 2,
+"pointMarkersVisible": false,
+"priceFormat": {
+"type": "volume"
+},
+"priceLineVisible": false,
+"priceScaleId": "vol",
+"visible": true
+},
+"pane": 0,
+"prims": [],
+"scale": null,
+"stretch": null,
+"type": "Line"
+}
+]
+}
+}

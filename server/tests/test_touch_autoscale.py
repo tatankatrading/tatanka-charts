@@ -16,6 +16,7 @@ const PSM = { Normal: 0, Logarithmic: 1, Percentage: 2 }, S = { lock: null };
 const PS = () => ({ width: () => 60, options: () => ({ autoScale: auto, mode: PSM.Normal }), getVisibleRange: () => ({ from: 100, to: 200 }),
   setAutoScale: (v) => { auto = v; calls.push(v); } });
 const chart = { paneSize: () => ({ height: 500 }), options: () => ({ handleScroll: { pressedMouseMove: true, vertTouchDrag: true } }) };
+const pp = () => 0, ppTop = () => 0, ppSize = () => chart.paneSize(0);   // (the price pane at the top)
 const psSetRange = () => {}, psUi = () => {};
 /*APP*/
 const fire = (where, t, e) => (listeners[where][t] || []).forEach((f) => f(e));

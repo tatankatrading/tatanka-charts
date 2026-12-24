@@ -7,6 +7,8 @@ exchanges but sources: an economic series ("FRED:DGS10", "EIA:PET.WCESTUS1.W"), 
 ("FRED:DGS10-FRED:DGS2"). Each needs one quote per plain
 symbol in it, keyed by quote_key(): the symbol itself, so a future ("ZS1!", soybeans) and the stock with its root for a
 ticker ("ZS", Zscaler) each have their own; a chart future running here owns its bare root ("ES"), as on the chart.
+"ES1!" of a chart future is quoted on the contract the chart is on (Market.on_quote), any other future's on each
+source's front month.
 
 The document has a version, which grows with each save (next_version): the app keeps the newest lists it hears of,
 and a save it made on an older version than the server's (another device saved meanwhile) is refused (Stale)."""
@@ -49,6 +51,34 @@ def future_root(key: str) -> str | None:
     """A future's root ("ZS" for ZS1!); None for any other symbol."""
     m = FUT_RE.match(key)
     return m.group(1) if m else None
+
+
+MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+CONTRACT_RE = re.compile(r"^([A-Z0-9]{1,8}) (?:(\d\d)-(\d\d)|([A-Z]{3})(\d\d))$")   # NinjaTrader's names
+
+
+def contract_month(contract) -> tuple[str, str] | None:
+    """A contract's name as NinjaTrader gives it ("ES 03-27" or "ES MAR27") as (root, its contract month "202703"), or
+    None."""
+    m = CONTRACT_RE.match(contract) if isinstance(contract, str) else None
+    if not m:
+        return None
+    if m[2]:
+        month, year = int(m[2]), int(m[3])
+    elif m[4] in MONTHS:
+        month, year = MONTHS.index(m[4]) + 1, int(m[5])
+    else:
+        return None
+    return (m[1], f"20{year:02d}{month:02d}") if 1 <= month <= 12 else None
+
+
+def same_contract(a, b) -> bool:
+    """Whether two names are one contract: "ES 12-26" and "ES DEC26" are; a name of another kind ("ESZ6") only as
+    itself. None is no contract."""
+    x, y = contract_month(a), contract_month(b)
+    if x is not None and y is not None:
+        return x == y
+    return isinstance(a, str) and bool(a) and a == b
 
 
 def symbols_in(sym: str) -> list[str]:

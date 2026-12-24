@@ -14,6 +14,8 @@
   <link rel="icon" href="icons/icon-192.png" sizes="192x192">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="journal.css">
+  <link rel="stylesheet" href="practice.css">
 </head>
 <body>
   <header id="top">
@@ -115,8 +117,8 @@
             <p class="hint" id="lines-info"></p>
           </div>
           <div class="stp" data-p="tpo">
-            <div class="row"><span class="grow"></span><button type="button" data-ind="tpo">Settings…</button></div>
-            <p class="hint" id="tpo-info"></p>
+            <div class="row"><label class="chk" title="An alert to your channels when a live trade crosses the prior session's POC, on this chart's timeframe and TPO settings, with no chart open"><input type="checkbox" id="tpo-alert"> Alert prior POC cross <small>(this symbol)</small></label><span class="grow"></span><button type="button" data-ind="tpo">Settings…</button></div>
+            <p class="hint" id="tpo-info"></p><p class="hint" id="tpo-alert-info"></p>
           </div>
           <div class="stp" data-p="gap">
             <div class="row"><label class="chk"><input type="checkbox" id="gap-alerts"> Alerts <small>(this symbol)</small></label>
@@ -133,13 +135,13 @@
           </div>
           <div class="stp" data-p="ind"><div class="ind-eds"></div>
             <div class="row"><button type="button" class="ind-more">+ Add another</button></div>
-            <p class="hint">NinjaTrader 8 formulas. Panes below the chart resize by dragging their top edge.</p>
+            <p class="hint"></p>
           </div>
         </div>
       </div>
     </div>
     <button id="draw-btn" class="chip" title="Drawing tools" aria-pressed="false" aria-label="Draw">✎<span class="lbl"> Draw</span></button>
-    <button id="replay-btn" class="chip" title="Bar replay: step through a past session" aria-pressed="false" aria-label="Replay">⏪<span class="lbl"> Replay</span></button>
+    <button id="replay-btn" class="chip" title="Bar replay: step through a past session and practice trades" aria-pressed="false" aria-label="Replay">⏪<span class="lbl"> Replay</span></button>
     <button id="place" class="chip" title="Tap the chart to place a price alert (desktop: Alt+click)">+ Alert</button>
     <button id="cmp-btn" class="chip" title="Compare: other symbols (ES, RTY, AAPL, DXY…) as % lines over this chart" aria-label="Compare">⊕<span class="lbl"> Compare</span></button>
     <div id="cs">
@@ -387,14 +389,31 @@
       </div>
 
       <div id="tab-journal" class="tab">
-        <div class="jr-bar"><select id="jr-range" aria-label="Period"><option value="1">Today</option><option value="7">7 days</option>
-            <option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">1 year</option></select>
-          <select id="jr-acct" aria-label="Account"><option value="">All accounts</option></select>
-          <label class="chk" title="Only the symbol on the chart"><input type="checkbox" id="jr-sym"> <span id="jr-sym-name">ES</span></label></div>
-        <div id="jr-stats"></div>
-        <canvas id="jr-days" height="70" aria-label="Net P&amp;L by day"></canvas>
-        <div id="jr-list"></div>
-        <p class="hint jr-note">From your NinjaTrader fills, sent by the add-on (read-only). A trade runs flat to flat; P&amp;L after commissions; MAE/MFE from 1-minute bars. Click one to see it on the chart.</p>
+        <div class="jr-ctl">
+          <div class="jr-r1"><span class="seg jr-src" role="group" aria-label="Which trades"><button type="button" data-v="live">Live</button><button type="button" data-v="practice" title="Trades made in bar replay">Practice</button></span>
+            <b class="jr-badge" hidden>PRACTICE</b><span class="grow"></span>
+            <button type="button" id="jr-open" title="Every breakdown, trades at levels and the whole list, full size">Full journal ⤢</button></div>
+          <div class="jr-r2"><select id="jr-range" class="jr-range" aria-label="Period"></select>
+            <button type="button" class="jr-acct" aria-haspopup="true">All accounts</button>
+            <label class="chk" title="Only the symbol on the chart"><input type="checkbox" id="jr-sym"> <span id="jr-sym-name">ES</span></label></div>
+          <div class="jr-dates" hidden><label>From <input type="date" class="jr-from"></label><label>To <input type="date" class="jr-to"></label><small class="jr-dwhy" role="status"></small></div>
+          <button type="button" class="jr-line" title="Choose accounts" hidden></button>
+          <div class="jr-chips" hidden></div>
+        </div>
+        <div class="jr-fail" role="alert" hidden></div>
+        <div class="jr-scroll">
+          <div id="jr-stats"></div>
+          <div id="jr-graph">
+            <div class="jr-r2"><span class="seg jr-by" role="group" aria-label="Equity curve"><button type="button" data-v="trade">By trade</button><button type="button" data-v="day">By day</button></span></div>
+            <canvas id="jr-curve" role="img" aria-label="Equity curve"></canvas>
+            <p id="jr-read" class="jr-read"></p>
+            <canvas id="jr-days" role="img" aria-label="Net P&amp;L by day"></canvas>
+          </div>
+          <button type="button" id="jr-at" title="Trades at levels, in the full journal" hidden></button>
+          <div id="jr-list"></div>
+          <p class="hint jr-note">From your NinjaTrader fills, sent by the add-on (read-only). A trade runs flat to flat; P&amp;L after commissions; MAE/MFE from 1-minute bars.</p>
+        </div>
+        <div class="jr-foot"><button type="button" class="jr-csv" title="Every trade of these filters">Save CSV</button></div>
       </div>
 
       <div id="tab-calendar" class="tab">
@@ -564,6 +583,7 @@
           <div class="k"><kbd>Alt+V</kbd><span>vertical line</span></div>
           <div class="k"><kbd>Alt+T</kbd><span>trend line</span></div>
           <div class="k"><kbd>Alt+F</kbd><span>fib retracement</span></div>
+          <div class="k"><kbd>Alt+P</kbd><span>range volume profile</span></div>
           <div class="k"><kbd>Alt+Shift+R</kbd><span>rectangle</span></div>
           <div class="k"><kbd>Ctrl+Z / Ctrl+Y</kbd><span>undo / redo</span></div>
           <div class="k"><kbd>Ctrl+C / Ctrl+V</kbd><span>copy / paste a drawing</span></div>
@@ -595,13 +615,24 @@
   <div id="upd-say" class="sr-only" role="status" aria-live="polite"></div>
   <script src="vendor/lightweight-charts.standalone.production.js"></script>
   <script src="press.js"></script>
+  <script src="csv.js"></script>
   <script src="ta.js"></script>
   <script src="studies.js"></script>
   <script src="drawings.js"></script>
+  <script src="rollshift.js"></script>
   <script src="symsearch.js"></script>
   <script src="watchlist.js"></script>
   <script src="indicators.js"></script>
   <script src="layout.js"></script>
+  <script src="drawtools.js"></script>
+  <script src="export.js"></script>
+  <script src="flowalerts.js"></script>
+  <script src="indmore.js"></script>
   <script src="app.js"></script>
+  <script src="journal.js"></script>
+  <script src="headlines.js"></script>
+  <script src="practice.js"></script>
+  <script src="feedlight.js"></script>
+  <script src="jigsaw.js"></script>
 </body>
 </html>

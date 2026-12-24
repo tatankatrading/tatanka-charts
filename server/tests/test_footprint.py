@@ -17,9 +17,9 @@ def test_rows_split_by_aggressor_and_tick_rule():
              tk(250, 7400.0, 5, 0),                                                     # downtick: a sell
              tk(300, 7399.75, 7, 1)]                                                    # at `end`: left out
     bars = compute(ticks, [100, 200], 300, 0.25)
-    assert bars[0] == {"t": 100, "rows": [[29600, 0, 2], [29601, 4, 0]]}
-    assert bars[1] == {"t": 200, "rows": [[29600, 5, 0], [29602, 0, 4]]}
-    assert compute([tk(50, 7400.0, 1, 1)], [100], 200, 0.25) == [{"t": 100, "rows": []}]   # before the first bar
+    assert bars[0] == {"t": 100, "rows": [[29600, 0, 2], [29601, 4, 0]], "dmin": -1, "dmax": 2}   # delta 2, then -1
+    assert bars[1] == {"t": 200, "rows": [[29600, 5, 0], [29602, 0, 4]], "dmin": 0, "dmax": 0}    # no sides: the bar's delta is 0
+    assert compute([tk(50, 7400.0, 1, 1)], [100], 200, 0.25) == [{"t": 100, "rows": [], "dmin": 0, "dmax": 0}]   # before the first bar
 
 
 @pytest.fixture

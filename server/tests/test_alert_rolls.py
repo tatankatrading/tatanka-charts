@@ -12,7 +12,9 @@ from chartsrv import sessions
 from chartsrv.models import Tick
 
 
-def test_an_indicator_alert_does_not_fire_on_the_roll(tmp_path, monkeypatch):
+def test_an_indicator_alert_does_not_fire_on_the_roll(tmp_path, monkeypatch, in_session):
+    # at 10:30 CT (in_session): at the real time of day the trades can fall in the 16:00 break, where those after the
+    # roll go back into the session before it and are left out, the real cross on the new contract with them
     monkeypatch.setenv("CHART_WORKERS", "0")
 
     async def go():

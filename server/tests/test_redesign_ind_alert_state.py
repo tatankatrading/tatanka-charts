@@ -289,10 +289,15 @@ def test_a_replay_that_fails_is_logged_once_not_on_every_trade(tmp_path, monkeyp
 
 
 def test_a_state_replayed_in_a_worker_is_the_one_replayed_in_place():
-    """Every indicator, and the series saved before there were more: part of the bars stepped in place, the rest on a
-    pickled copy (as a worker gets it), gives the same values, bit for bit, as all of them in place."""
+    """Every indicator (its last line: RSI's and CCI's lower Bollinger band, with that smoothing), some with a source
+    and moving average types of their own, and the series saved before there were more: part of the bars stepped in
+    place, the rest on a pickled copy (as a worker gets it), gives the same values, bit for bit, as all of them in place."""
     w = _watch(lambda k: 7000 + 40 * math.sin(k / 60) + 3 * math.sin(k / 7))
-    lines = [{"ind": k, "line": spec["lines"][-1]} for k, spec in ta.IND.items()]
+    lines = [{"ind": k, "line": spec["lines"][-1], **({"ma": {"smooth": "bb"}} if k in ("rsi", "cci") else {})} for k, spec in ta.IND.items() if "no_alert" not in spec]
+    lines += [{"ind": "kelt", "line": "upper", "len": 20, "mult": 2, "src": "close", "ma": {"basis": "ema", "bands": "atr"}},
+              {"ind": "boll", "line": "middle", "src": "hl2", "ma": {"basis": "vwma"}}, {"ind": "atr", "line": "v", "ma": {"smooth": "wma"}},
+              {"ind": "macd", "line": "diff", "src": "ohlc4", "ma": {"osc": "sma", "signal": "sma"}}, {"ind": "rsi", "line": "avg", "ma": {"smooth": "rma"}},
+              {"ind": "cci", "line": "avg", "ma": {"smooth": "vwma"}, "maLen": 5}, {"ind": "hma", "line": "v", "src": "hlcc4"}]
     lines += [{"ind": "ema", "len": 9}, {"ind": "rsi_avg", "len": 14}, {"ind": "macd_diff"}]
     split = 0
     for d in lines:

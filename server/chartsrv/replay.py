@@ -7,7 +7,7 @@ from .bars import BarSpec, Series, make_series
 from .config import Instrument
 from .models import Bar
 from .store import bar_1m_start, iter_bars_1m, iter_ticks_range
-from .studies import RthClock
+from .studies import PeriodSeeds, RthClock
 
 BEFORE = 1500        # bars before the replay start, to look back on
 AFTER = 1500         # bars after it; tick, volume and range bars stop sooner at the end of its session
@@ -82,6 +82,7 @@ def build(db_path, symbol: str, inst: Instrument, spec: BarSpec, at: int, now: i
     stretch's first bar's open. The last bar that might still be forming, or cut short by the window, is left out."""
     s = make_series(spec, inst.tick_size, inst.decimals, int(BEFORE * 1.2) + AFTER + 10, inst.rth, rth_only=rth_only,
                     group=inst.calendar)
+    s.seeder = PeriodSeeds(db_path, symbol)   # its weekly to yearly VWAPs from their periods' starts, as a chart's
     after, next_at, end_at = 0, None, None
     if spec.from_minutes:
         since = (at - spec.history_days * DAY_MS if spec.cal

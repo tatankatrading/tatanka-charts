@@ -1,18 +1,35 @@
-# On every push and pull request: the server's tests, a lint for what breaks at run time (syntax errors, undefined
-# names), and every web file parsing. The same as running these locally:
-#   cd server && python -m pytest -q
+# On every push and pull request: a lint for what breaks at run time (syntax errors, undefined names) and every web
+# file parsing, about a minute. The server's tests take 25 to 35 minutes.
+# The same as running these locally:
 #   ruff check --select E9,F63,F7,F82 server
 #   for f in web/*.js; do node --check "$f"; done
+#   cd server && python -m pytest -q
 name: Checks
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  checks:
+  quick:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # as the Docker image
+      - name: Install
+        run: pip install ruff==0.16.8
+      - name: Lint
+        run: ruff check --select E9,F63,F7,F82 server
+      - name: Web files parse
+        run: for f in web/*.js; do node --check "$f"; done
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,10 +42,6 @@ jobs:
           node-version: "22"
       - name: Install
         run: pip install -r server/requirements.txt pytest==9.1.1 ruff==0.16.8
-      - name: Lint
-        run: ruff check --select E9,F63,F7,F82 server
-      - name: Web files parse
-        run: for f in web/*.js; do node --check "$f"; done
       - name: Tests
         working-directory: server
         run: python -m pytest -q

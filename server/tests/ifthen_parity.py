@@ -98,11 +98,11 @@ vm.runInNewContext(fs.readFileSync({json.dumps(str(WEB / 'studies.js'))}, 'utf8'
   ';this.L={{biasParse, biasActiveRow, biasFormat, biasWrap, biasRange, biasLevelColor}};', ctx);
 const L = ctx.L, b64 = (s) => Buffer.from(s, 'utf8').toString('base64'), u64 = (s) => Buffer.from(s, 'base64').toString('utf8');
 const num = (s) => (s === 'NaN' ? NaN : Number(s)), hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(1);
-vm.runInNewContext(fs.readFileSync({json.dumps(str(WEB / 'ta.js'))}, 'utf8') + ';this.T={{IND_DEFS, indTitle}};', ctx);
+vm.runInNewContext(fs.readFileSync({json.dumps(str(WEB / 'ta.js'))}, 'utf8') + ';this.T={{IND_DEFS, indTitle, indLinesOn}};', ctx);
 // web/app.js: ReadPrice (ifPrice, with the Input series) and the colors' alpha (hexA), on one bar and the chart's
 // indicators EMA 21, Bollinger 14 2 and SMA 9 (none yet: its value null, so Input series reads NaN)
-const P = new Function('S', 'IND_DEFS', 'indTitle', 'hexRgb', {json.dumps(chr(10).join(app_part(x) for x in ("hexA", "IF_BAR_INPUTS", "ifInputName", "ifInputValue", "ifPrice")) + ";return {ifPrice, hexA};")});
-const S = {{ bars: [], ifSet: {{}}, inds: [] }}, A = P(S, ctx.T.IND_DEFS, ctx.T.indTitle, (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0));
+const P = new Function('S', 'IND_DEFS', 'indTitle', 'indLinesOn', 'hexRgb', {json.dumps(chr(10).join(app_part(x) for x in ("hexA", "IF_BAR_INPUTS", "ifInputName", "ifInputValue", "ifPrice")) + ";return {ifPrice, hexA};")});
+const S = {{ bars: [], ifSet: {{}}, inds: [] }}, A = P(S, ctx.T.IND_DEFS, ctx.T.indTitle, ctx.T.indLinesOn, (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0));
 let rows = [];
 const out = [];
 for (const line of fs.readFileSync(0, 'utf8').split('\\n')) {{

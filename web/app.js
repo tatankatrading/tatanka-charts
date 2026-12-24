@@ -17,6 +17,11 @@ const local = {
     try { localStorage.setItem(tkCellKey(k), v); } catch { /* private mode */ }
     if (workspaces) workspaces.dirty(k);
   },
+  del(k) {
+    if (tkWaiting() && tkInWorkspace(k)) return;
+    try { localStorage.removeItem(tkCellKey(k)); } catch { /* private mode */ }
+    if (workspaces) workspaces.dirty(k);
+  },
 };
 if (TK_CELL !== null) document.body.classList.add('cell');
 // The installed app on an iPhone: the page is as tall as the viewport iOS reports, never taller. iOS can report one a
@@ -43,9 +48,19 @@ document.addEventListener('focusout', () => setTimeout(() => {
 if (TK_CELL) {   // a chart of a layout takes the first chart's settings once (when it first opens), then keeps its own
   try {
     if (localStorage.getItem(tkCellKey('seeded')) === null) {
+      // but not an anchored VWAP moved there from the old one-per-symbol anchor (avMigrate): that one stays on one chart
+      const noOld = (a) => (Array.isArray(a) ? a.filter((x) => !x?.old) : a);
+      const own = (k, v) => {
+        try {
+          const o = JSON.parse(v);
+          if (k === 'avwaps') return JSON.stringify(noOld(o));
+          if (k === 'chartTabs' && Array.isArray(o)) return JSON.stringify(o.map((t) => (t?.own?.avwaps ? { ...t, own: { ...t.own, avwaps: noOld(t.own.avwaps) } } : t)));
+        } catch { /* as it is */ }
+        return v;
+      };
       for (const k of TK_PER_CHART) {
         const ck = tkCellKey(k), v = localStorage.getItem(k);
-        if (localStorage.getItem(ck) === null && v !== null) localStorage.setItem(ck, v);
+        if (localStorage.getItem(ck) === null && v !== null) localStorage.setItem(ck, own(k, v));
       }
       localStorage.setItem(tkCellKey('seeded'), '1');
     }
@@ -96,7 +111,7 @@ const NT_CHART_SET = ['amt', 'ifthen', 'lines', 'gap', 'hema'];
 const VP_KINDS = ['aavp', 'pvp', 'prof'];   // Tatanka Auto Anchored, Periodic and Session Volume Profile
 const TATANKA_SET = [...NT_CHART_SET, 'tpo', ...VP_KINDS, 'dsma'];   // the Tatanka indicators with NinjaTrader settings
 const STUDY_DEFAULTS = { lv: false, ve: false, vr: false, b1: false, b2: false, b3: false, prof: false, aavp: false, pvp: false, right: 'off', fp: 'off', amtDash: true,
-  big: false, fills: true, econ: false, tpo: false, dsma: false, ...Object.fromEntries(NT_CHART_SET.map((k) => [k, true])) };
+  big: false, fills: true, econ: false, heads: false, tpo: false, dsma: false, orng: false, lvidx: false, ...Object.fromEntries(NT_CHART_SET.map((k) => [k, true])) };
 // Studies a chart can have several of, as NinjaTrader adds an indicator twice: the first is its own key ('pvp'), the
 // others 'pvp_2' to 'pvp_4', each with its own settings (tabSet), drawing and requests, on and off by S.st as the first.
 // One is there while S.st has its key (instAdd, instRemove). Level Lines 2: its range and levels this chart's own
@@ -127,6 +142,9 @@ function studiesFrom(st, note = false) {
   if (typeof st.prof === 'string') st.prof = st.prof !== 'off';   // the ETH / RTH session profiles became the Session Volume Profile
   delete st.undefined;   // saved by the AMT Toolkit's Profile buttons before they were told apart from the studies'
   for (const k of Object.keys(st)) if (INST_RE.test(k) && (typeof st[k] !== 'boolean' || instNo(k) > INST_MAX)) delete st[k];
+  // the modes the right-edge profile and the footprint turn back on with, this chart's (stModeOf)
+  const modes = st._modes && typeof st._modes === 'object' ? Object.entries(st._modes).filter(([k, v]) => ['right', 'fp'].includes(k) && typeof v === 'string' && v !== 'off') : [];
+  if (modes.length) st._modes = Object.fromEntries(modes); else delete st._modes;
   return { ...STUDY_DEFAULTS, ...st, _preset: ST_PRESET };
 }
 const S = {
@@ -147,7 +165,8 @@ function newTabId() { return `t${Date.now().toString(36)}${Math.random().toStrin
 const rawLocal = (k, d) => { try { const v = JSON.parse(local.get(k, '')); return v ?? d; } catch { return d; } };
 // The chart's shared set, as saved: what linked tabs show (and what each tab started from).
 const rawSet = () => { const o = rawLocal('indSet', {}); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; };
-const sharedStudies = () => ({ st: rawLocal('studies', {}), inds: rawLocal('inds', []), layers: rawLocal('layers', []), hidden: rawLocal('stHidden', {}), set: rawSet() });
+const sharedStudies = () => ({ st: rawLocal('studies', {}), inds: rawLocal('inds', []), layers: rawLocal('layers', []), hidden: rawLocal('stHidden', {}), set: rawSet(),
+  avwaps: rawLocal('avwaps', []), vwaps: rawLocal('vwaps', {}), orngs: rawLocal('orngs', {}) });
 let cmpLines = [], cmpSeq = 0;   // the compared symbols' lines (compare, below): [{ sym, color, series, id, bars, timer }]
 let tabsNew = false;   // a tab got its id (or its own indicators) here: saved at once, so a reload keeps them
 // A chart of a layout starts as a copy of the first chart's tabs. The copies take ids of their own, or a drawing kept to
@@ -255,6 +274,8 @@ function cellPart(part, v) {   // the page around the charts: its Studies menu e
   if (part === 'inds' && Array.isArray(v)) { S.indCfg = v.map(indClean).filter(Boolean).slice(0, IND_MAX); indsChanged(); }
   else if (part === 'layers' && Array.isArray(v)) setLayers(v);
   else if (part === 'hidden' && v && typeof v === 'object' && !Array.isArray(v)) { S.stHidden = { ...v }; saveHidden(); renderStudiesMenu(); }
+  else if (part === 'vwaps' && v && typeof v === 'object' && !Array.isArray(v)) { vwFollow(v); vwSave(); }
+  else if (part === 'orngs' && v && typeof v === 'object' && !Array.isArray(v)) { orFollow(v); orSave(); }
 }
 function studyAllHere(key, freeze = null) {   // freeze: another chart's Apply to all (layout.js 'indall')
   instFreeze(key, freeze);
@@ -352,15 +373,20 @@ function inputClock(zone) {
   const f = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const re = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/;
   const toInput = (ms) => f.format(ms).replace(' ', 'T');
+  const seen = new Map();   // a day's closes, asked for every bar (barCloseMs): each worked out once
   const toMs = (v) => {
     const m = re.exec(v || '');
     if (!m) return null;
+    const key = m[0];
+    if (seen.has(key)) return seen.get(key);
     const want = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
     let ms = want;
     for (let k = 0; k < 3; k++) {
       const g = re.exec(toInput(ms));
       ms += want - Date.UTC(+g[1], g[2] - 1, +g[3], +g[4], +g[5]);
     }
+    if (seen.size > 20000) seen.clear();
+    seen.set(key, ms);
     return ms;
   };
   return { toInput, toMs };
@@ -484,6 +510,18 @@ const chart = L.createChartEx($('#chart'), new ZoneTimeScale(), {
   localization: { dateFormat: "dd MMM 'yy", timeFormatter: axTime },
   crosshair: { mode: L.CrosshairMode.Normal },
 });
+// The price pane: the library's pane pp() (0 unless indicator panes are above it: indsMake), its top in the chart
+// (ppTop: the panes above and their 1 px separators), its size. Everything drawn on the bars or measured on them
+// (the price scale's controls, the legend, the + button, drawings, alert lines) goes by these.
+const pp = () => S.pp || 0;
+// A pane's size, none while the library hasn't made its widget yet (a pane just added, before it draws)
+function paneSz(i) { try { return chart.paneSize(i); } catch { return { width: 0, height: 0 }; } }
+function ppTop() {
+  let y = 0;
+  for (let i = 0; i < pp(); i++) y += paneSz(i).height + 1;
+  return y;
+}
+const ppSize = () => paneSz(pp());
 // Auto scale keeps room around the last price while the last bar is on screen: near the bars' low (after a big drop)
 // it adds room below them, near their high room above, enough for a price at the very edge to sit about a fifth of the
 // pane in (a third shortened the candles too much). Back toward the middle of the bars' range, no room is added. The
@@ -496,7 +534,7 @@ function roomAroundPrice(base) {
   const r = base(), n = S.bars?.length, last = n ? S.bars[n - 1].c : NaN;
   const vr = n ? chart.timeScale().getVisibleLogicalRange() : null;
   if (!r?.priceRange || !vr || vr.to < n - 1 || vr.from > n - 1 || !Number.isFinite(last)) return r;
-  const ps = chart.priceScale('right').options(), log = ps.mode === L.PriceScaleMode.Logarithmic;
+  const ps = candles.priceScale().options(), log = ps.mode === L.PriceScaleMode.Logarithmic;
   const mt = ps.scaleMargins?.top ?? 0.2, mb = ps.scaleMargins?.bottom ?? 0.1, band = 1 - mt - mb;
   if (log && !(r.priceRange.minValue > 0 && last > 0)) return r;
   const f = log ? Math.log : (x) => x, back = log ? Math.exp : (x) => x;
@@ -601,14 +639,15 @@ function barsLayout() {
   if (altSeries) altSeries.applyOptions({ visible: !fp && !off, upColor: C.up, downColor: C.down, priceLineVisible: !ha && S.cs.priceLine, lastValueVisible: !ha,
     ...(ha ? { wickUpColor: C.up, wickDownColor: C.down } : {}) });
   priceLineLayout(true);
+  fpMargins();   // the footprint's statistics rows: room for them, or none
 }
 // The last price line: the bar's color or one picked, solid to long dash, 1-4 px, see-through or not. The bar's color
 // see-through is the up or down color of the last bar, set again when that bar turns.
 let plKey = '';
 function priceLineLayout(force = false) {
   const op = Math.min(1, Math.max(0.1, S.cs.plOpacity / 100)), b = S.lastBar;
-  const color = !S.cs.plAuto ? (op < 1 ? `${rgbPrefix(S.cs.plColor)}${op})` : S.cs.plColor)
-    : op >= 1 ? '' : `${rgbPrefix(!b || b.c > b.o ? C.up : b.c < b.o ? C.down : C.doji)}${op})`;
+  const color = S.tagOld || (!S.cs.plAuto ? (op < 1 ? `${rgbPrefix(S.cs.plColor)}${op})` : S.cs.plColor)
+    : op >= 1 ? '' : `${rgbPrefix(!b || b.c > b.o ? C.up : b.c < b.o ? C.down : C.doji)}${op})`);   // tagOld: grey while no trades arrive (feedlight.js)
   const o = { priceLineColor: color, priceLineStyle: LW_STYLE[S.cs.plStyle] ?? 2, priceLineWidth: S.cs.plWidth };
   const key = `${color}|${o.priceLineStyle}|${o.priceLineWidth}`;
   if (!force && key === plKey) return;
@@ -640,31 +679,191 @@ function chartLayout() {
 // Scale on price only: other series on the price pane stop counting toward its auto-scale.
 const keepScale = (base) => base();
 function priceOnlyLayout() {
-  for (const s of chart.panes()[0].getSeries()) {
-    if (s === candles || s === vol || s === altSeries || hemaLines().includes(s)) continue;   // the HTF EMA: never (above)
+  for (const s of chart.panes()[pp()].getSeries()) {
+    if (s === candles || s === vol || s === altSeries || hemaLines().includes(s) || S.inds.some((x) => x.plots.some((q) => q.s === s && q.quiet))) continue;   // the HTF EMA: never (above); makeInd's quiet ones
+    if (s.options().priceScaleId?.startsWith('i-')) continue;   // an indicator on a scale of its own (indPlaces): its own range
     s.applyOptions({ autoscaleInfoProvider: S.cs.priceOnly ? () => null : keepScale });
   }
 }
 
-// ---- VWAP lines: session (17:00) and RTH, each with 1-3 sigma bands, plus anchored VWAP ----------
+// ---- VWAP lines: the chart's VWAPs (session, RTH, and ones that restart each week, month, quarter or year), each with
+// three bands, and the anchored VWAPs (below): one band look and one settings shape for all of them ------------------
 const lineOpts = { lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, visible: false };
-const VWAPS = [
-  { key: 've', color: '#b39ddb', at: 0 },  // bar.st[0] = VWAP, st[1] = standard deviation
-  { key: 'vr', color: '#4dd0e1', at: 2 },  // bar.st[2], st[3]: RTH, empty outside RTH
-];
-for (const w of VWAPS) {
-  w.mid = chart.addSeries(L.LineSeries, { ...lineOpts, color: w.color, lineWidth: 2 });
-  w.bands = [1, 2, 3].map((k) => ({
-    k,
-    up: chart.addSeries(L.LineSeries, { ...lineOpts, color: `${w.color}88`, lineWidth: 1, lineStyle: L.LineStyle.Dashed }),
-    dn: chart.addSeries(L.LineSeries, { ...lineOpts, color: `${w.color}88`, lineWidth: 1, lineStyle: L.LineStyle.Dashed }),
-  }));
+// A line's look from its settings: a color with its opacity (0-100), 1 to 4 px, solid, dashed or dotted.
+const LINE_DASH = { solid: L.LineStyle.Solid, dashed: L.LineStyle.Dashed, dotted: L.LineStyle.Dotted };
+const opHex = (op) => Math.round(Math.min(100, Math.max(0, op)) * 2.55).toString(16).padStart(2, '0');
+const lineLook = (p) => ({ color: p.op >= 100 ? p.color : `${p.color}${opHex(p.op)}`, lineWidth: p.width, lineStyle: LINE_DASH[p.style] ?? L.LineStyle.Solid });
+// A VWAP band's look: its VWAP's color, see-through, 1 px, dashed. The session and RTH VWAP's bands, and an anchored
+// VWAP's to start with.
+const VWAP_BAND = { op: 53, width: 1, style: 'dashed' };
+// A VWAP's lines: key, name, band (0: the VWAP itself); u above, l below
+const AV_PLOTS = [['v', 'VWAP', 0], ['u1', 'Upper band 1', 1], ['l1', 'Lower band 1', 1], ['u2', 'Upper band 2', 2], ['l2', 'Lower band 2', 2],
+  ['u3', 'Upper band 3', 3], ['l3', 'Lower band 3', 3]];
+const hex6 = (c) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : null);
+// A VWAP's bands and look as TradingView's Inputs and Style have them, as saved, checked: the bands' kind (standard
+// deviation, or percentage of the VWAP), three bands each on or off with its multiplier, each line's look (on, color,
+// opacity, width, solid, dashed or dotted: the VWAP 2 px solid, the bands as VWAP_BAND), each band pair's fill (8%
+// opaque), the prices on the price scale. main: the VWAP's color, the others' too where not set; d: what bands, fills
+// and prices on the scale start on ({ bands: [3 booleans], fills, axis }). Anchored VWAPs and the chart's VWAPs alike.
+function vwapLook(o, main, d) {
+  const num = (v, lo, hi, dv) => (typeof v === 'number' && v >= lo && v <= hi ? v : dv), on = (v, dv) => (typeof v === 'boolean' ? v : dv);
+  const p = o.plots && typeof o.plots === 'object' ? o.plots : {};
+  const plot = (x, dv) => ({ on: on(x?.on, true), color: hex6(x?.color) || main, op: Math.round(num(x?.op, 0, 100, dv.op)),
+    width: Math.round(num(x?.width, 1, 4, dv.width)), style: Object.hasOwn(LINE_DASH, x?.style ?? '') ? x.style : dv.style });
+  const b = Array.isArray(o.bands) ? o.bands : [], f = Array.isArray(o.fills) ? o.fills : [];
+  return {
+    mode: o.mode === 'pct' ? 'pct' : 'sd',
+    bands: [0, 1, 2].map((k) => ({ on: on(b[k]?.on, d.bands[k]), m: num(b[k]?.m, 0, 100, k + 1) })),
+    plots: Object.fromEntries(AV_PLOTS.map(([k]) => [k, plot(p[k], k === 'v' ? { op: 100, width: 2, style: 'solid' } : VWAP_BAND)])),
+    fills: [0, 1, 2].map((k) => ({ on: on(f[k]?.on, d.fills), color: hex6(f[k]?.color) || main, op: Math.round(num(f[k]?.op, 0, 100, 8)) })),
+    axis: on(o.axis, d.axis),
+  };
 }
-const avwap = chart.addSeries(L.LineSeries, { ...lineOpts, color: '#f06292', lineWidth: 2 });
-const studyLines = [...VWAPS.flatMap((w) => [w.mid, ...w.bands.flatMap((b) => [b.up, b.dn])]), avwap];
+// The chart's VWAPs, as TradingView's VWAP (its Anchor period) and NinjaTrader 8's Order Flow VWAP (its Reset interval):
+// 've' and 'vr' (the session and RTH VWAPs from before) and up to VW_MORE more ('vw_2' on), each on, off and hidden by
+// S.st as any study, with settings of its own on this chart (S.vwSet: key -> settings, kept with the chart's studies as
+// 'vwaps'). The server works each one out from every trade (bar.st, its anchor period's place: VW_ANCHORS at); the chart
+// draws it with its bands and look.
+const VW_ANCHORS = { session: { name: 'session', label: 'Session', at: 0 }, rth: { name: 'RTH', label: 'RTH', at: 2 },
+  week: { name: 'week', label: 'Week', at: 4 }, month: { name: 'month', label: 'Month', at: 6 },
+  quarter: { name: 'quarter', label: 'Quarter', at: 8 }, year: { name: 'year', label: 'Year', at: 10 } };
+const VW_RE = /^vw_([2-9])$/;
+const VW_MORE = 6;   // besides the session and RTH VWAPs
+const VW_COLORS = ['#ffb74d', '#81c784', '#64b5f6', '#f06292', '#fff176', '#a1887f'];
+const isVw = (k) => k === 've' || k === 'vr' || VW_RE.test(k);
+const vwKeys = () => ['ve', 'vr', ...Object.keys(S.st).filter((k) => VW_RE.test(k)).sort((a, b) => a.slice(3) - b.slice(3))];
+// What a VWAP starts at, and Reset goes back to: the session and RTH VWAPs as they were always drawn (their colors, no
+// bands, fills or prices on the scale); another as a new anchored VWAP, TradingView's (band 1 on, its fills, its prices
+// on the scale), at its anchor period and color (vwAdd).
+const VW_PLAIN = { bands: [false, false, false], fills: false, axis: false };
+const VW_FRESH = { bands: [true, false, false], fills: true, axis: true };
+const vwStart = (key) => (key === 've' ? { anchor: 'session', color: '#b39ddb', look: VW_PLAIN }
+  : key === 'vr' ? { anchor: 'rth', color: '#4dd0e1', look: VW_PLAIN } : { anchor: 'week', color: VW_COLORS[0], look: VW_FRESH });
+function vwClean(o, key) {
+  o = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  const d = vwStart(key);
+  return { anchor: Object.hasOwn(VW_ANCHORS, o.anchor ?? '') ? o.anchor : d.anchor, ...vwapLook(o, hex6(o.plots?.v?.color) || d.color, d.look) };
+}
+const vwSetClean = (o) => (o && typeof o === 'object' && !Array.isArray(o)
+  ? Object.fromEntries(Object.entries(o).filter(([k]) => isVw(k)).map(([k, v]) => [k, vwClean(v, k)])) : {});
+S.vwSet = vwSetClean(ownTab() ? ownTab().own.vwaps : rawLocal('vwaps', {}));
+// A VWAP's settings: its own, else (the session and RTH VWAPs, not set since) as drawn before: one set of 1σ, 2σ, 3σ
+// switches (S.st b1 to b3) for the bands of both.
+const vwOf = (key) => S.vwSet[key] || vwClean({ bands: [1, 2, 3].map((k) => ({ on: !!S.st[`b${k}`] })) }, key);
+// Its name: "VWAP (session)", "VWAP (RTH)", "VWAP (week)"; two of one period on the chart are numbered (VWAP (week) 2).
+function vwName(key) {
+  const a = vwOf(key), base = `VWAP (${VW_ANCHORS[a.anchor].name})`;
+  const same = vwKeys().filter((k) => k === key || ((S.st[k] || k in (S.stHidden || {})) && vwOf(k).anchor === a.anchor)), n = same.indexOf(key);
+  return n > 0 ? `${base} ${n + 1}` : base;
+}
+function vwSave() {
+  if (!studyStore('vwaps', JSON.parse(JSON.stringify(S.vwSet)))) local.set('vwaps', JSON.stringify(S.vwSet));
+  cellPost('state');
+}
+
+// ---- Opening range and session levels: 'orng' and up to OR_MORE more ('orng_2' on), each on, off and hidden by S.st as
+// any study, its settings this chart's own (S.orSet: key -> settings, kept with the chart's studies as 'orngs', in tab
+// snapshots and indicator templates). Each holds any number of opening range windows (minutes from the RTH open, the
+// Globex open or a time) with their high, low, mid and extensions, and the session's levels. Worked out from 1-minute
+// bars of the chart's symbol and hours (studies.js orCompute; the server's orng.py for alerts), so every timeframe and
+// bar type draws the same. Drawing, data and dialog: further down (orRender, orFeed, orAdapter). -------------------
+const OR_MORE = 3;   // besides the first
+const OR_RE = /^orng_([2-4])$/;
+function isOr(k) { return k === 'orng' || /^orng_[2-4]$/.test(k); }
+function orKeys() { return ['orng', ...Object.keys(S.st).filter((k) => /^orng_[2-4]$/.test(k)).sort()]; }
+const OR_COLORS = ['#26a69a', '#ffa726', '#42a5f5', '#ab47bc', '#ef5350', '#d4e157'];   // a window's, by its place
+const OR_PRESETS = [5, 15, 30, 60];
+// The range lines, in each window's color: key, name, on, style, width
+const OR_LINES = [['h', 'Range high', true, 'solid', 2], ['l', 'Range low', true, 'solid', 2], ['m', 'Range mid', true, 'dashed', 1],
+  ['x', 'Extensions', true, 'dotted', 1]];
+// The session's levels: key, name in the dialog, label on the chart, color, on (the first copy), style; the alert's line
+const OR_LEVELS = [['hi', 'Session high', 'High', '#66bb6a', true, 'solid', 'hi'], ['lo', 'Session low', 'Low', '#ef5350', true, 'solid', 'lo'],
+  ['open', 'Session open', 'Open', '#bdbdbd', false, 'dashed', 'open'], ['mid', 'Session mid', 'Mid', '#9e9e9e', false, 'dotted', 'mid'],
+  ['rth', 'RTH open', 'RTH open', '#4dd0e1', false, 'dashed', 'rth_open'],
+  ['ph', 'Prior high', 'Prior high', '#81c784', true, 'dashed', 'prior_hi'], ['pl', 'Prior low', 'Prior low', '#e57373', true, 'dashed', 'prior_lo'],
+  ['pc', 'Prior close', 'Prior close', '#fff176', true, 'dashed', 'prior_close'],
+  ['wh', 'Prior week high', 'Prior week high', '#a5d6a7', false, 'dotted', 'week_hi'], ['wl', 'Prior week low', 'Prior week low', '#ef9a9a', false, 'dotted', 'week_lo'],
+  ['mh', 'Prior month high', 'Prior month high', '#c5e1a5', false, 'dotted', 'month_hi'], ['ml', 'Prior month low', 'Prior month low', '#ffab91', false, 'dotted', 'month_lo']];
+const OR_WIN_MAX = 6, OR_EXT_MAX = 8, OR_DAYS_MAX = 20, OR_MIN_MAX = 1380;
+const orTime = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+const OR_ENDS = { rth: 'RTH', close: 'close', london: 'London' };   // where a window can end besides after its minutes (w.to), as its name says it
+const orStartOk = (v) => v === 'rth' || v === 'globex' || v === 'london' || (orTime(v) && !(v >= '16:00' && v < '17:00'));
+const orNameOk = (v) => typeof v === 'string' && /^[^\x00-\x1f\x7f]{1,16}$/.test(v.trim());   // a window's own name ("London"); none: "OR 15"
+const orEndOk = (to, start) => Object.hasOwn(OR_ENDS, to ?? '') && !['rth rth', 'rth london', 'london london'].includes(`${start} ${to}`);
+// Ready-made windows (Presets ▾), back to back over the session: Asia from the 17:00 CT open to London's 08:00, London to the
+// regular-hours open, New York the regular hours; and the overnight range, up to the regular-hours open. Their ends follow
+// the symbol (CL and GC open and close sooner than ES) and London's clock; min: what an older version of the app reads.
+const OR_SETS = [
+  { name: 'Asia, London, New York', wins: [['Asia', 'globex', 'london', 540, '#ffa726'], ['London', 'london', 'rth', 390, '#42a5f5'], ['New York', 'rth', 'close', 390, '#26a69a']] },
+  { name: 'Overnight high and low', wins: [['Overnight', 'globex', 'rth', 930, '#ab47bc']] },
+].map((x) => ({ name: x.name, settings: { extOn: false, box: true, boxOp: 8, days: 3, wins: x.wins.map(([name, start, to, min, color]) => ({ on: true, start, min, color, to, name })) } }));
+// What a copy starts at, and Reset goes back to: the first, a 15-minute range from the RTH open and the session's high,
+// low and the prior session's high, low and close; another, the next window length the chart doesn't have yet, in the
+// next color, no session levels (they are the first's).
+function orStart(key, taken = []) {
+  const first = key === 'orng', min = first ? 15 : OR_PRESETS.find((m) => !taken.includes(m)) ?? 30;
+  const color = first ? OR_COLORS[0] : OR_COLORS[(Number(OR_RE.exec(key)?.[1]) - 1) % OR_COLORS.length];
+  return { wins: [{ on: true, start: 'rth', min, color }], levels: first };
+}
+// A copy's settings as saved, checked (anything wrong takes its default).
+function orClean(o, key) {
+  o = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  const d = orStart(key), on = (v, dv) => (typeof v === 'boolean' ? v : dv);
+  const num = (v, lo, hi, dv) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : dv);
+  const style = (v, dv) => (Object.hasOwn(LINE_DASH, v ?? '') ? v : dv);
+  const wins = (Array.isArray(o.wins) ? o.wins : d.wins).filter((w) => w && typeof w === 'object').slice(0, OR_WIN_MAX)
+    .map((w, i) => ({ on: on(w.on, true), start: orStartOk(w.start) ? w.start : 'rth', min: Math.round(num(w.min, 1, OR_MIN_MAX, 15)),
+      color: hex6(w.color) || OR_COLORS[i % OR_COLORS.length],
+      ...(orEndOk(w.to, w.start) ? { to: w.to } : {}), ...(orNameOk(w.name) ? { name: w.name.trim() } : {}) }));
+  const ext = [...new Set((Array.isArray(o.ext) ? o.ext : [0.5, 1, 2]).filter((m) => typeof m === 'number' && m > 0 && m <= 100)
+    .map((m) => Math.round(m * 1e4) / 1e4))].sort((a, b) => a - b).slice(0, OR_EXT_MAX);
+  const lines = Object.fromEntries(OR_LINES.map(([k, , dOn, dStyle, dWidth]) => {
+    const x = o.lines?.[k];
+    return [k, { on: on(x?.on, dOn), op: Math.round(num(x?.op, 0, 100, 100)), width: Math.round(num(x?.width, 1, 4, dWidth)), style: style(x?.style, dStyle) }];
+  }));
+  const levels = Object.fromEntries(OR_LEVELS.map(([k, , text, color, dOn, dStyle]) => {
+    const x = o.levels?.[k];
+    return [k, { on: on(x?.on, dOn && d.levels), color: hex6(x?.color) || color, op: Math.round(num(x?.op, 0, 100, 100)),
+      width: Math.round(num(x?.width, 1, 4, 1)), style: style(x?.style, dStyle), text: typeof x?.text === 'string' ? x.text.slice(0, 40) : text }];
+  }));
+  return { wins, extOn: on(o.extOn, false), ext, box: on(o.box, true), boxOp: Math.round(num(o.boxOp, 0, 100, 10)),
+    days: Math.round(num(o.days, 1, OR_DAYS_MAX, 1)), labels: on(o.labels, true), axis: on(o.axis, false), lines, levels };
+}
+const orSetClean = (o) => (o && typeof o === 'object' && !Array.isArray(o)
+  ? Object.fromEntries(Object.entries(o).filter(([k]) => isOr(k)).map(([k, v]) => [k, orClean(v, k)])) : {});
+S.orSet = orSetClean(ownTab() ? ownTab().own.orngs : rawLocal('orngs', {}));
+const orOf = (key) => S.orSet[key] || orClean(orStart(key), key);
+// Its name: "Opening range and session levels", the others numbered ("... 2"); short: in the legend, "Opening range 2".
+function orName(key, short = false) {
+  const n = OR_RE.exec(key)?.[1];
+  return `Opening range${short ? '' : ' and session levels'}${n ? ` ${n}` : ''}`;
+}
+function orSave() {
+  if (!studyStore('orngs', JSON.parse(JSON.stringify(S.orSet)))) local.set('orngs', JSON.stringify(S.orSet));
+  cellPost('state');
+}
+// Their minutes (orFeed), what each draws (orBuild) and its primitive (orPrimOf); seq: the subscriptions made, frame: a
+// redraw asked for; ready once the code below them is in (a study turned on as the page starts waits for it).
+S.orm = { key: '', id: 0, ws: null, bars: [], busy: false, more: true, daily: null, dailyFor: '', dailyBusy: false };
+S.orx = {};   // key -> { days (orCompute's), j (their bars' first and last index), items, tags }
+S.orRun = { seq: 0, frame: 0, ready: false, room: 0 };
+const orPrims = {};
 
 // ---- footprint: bid x ask per price from stored trades, fetched for the bars in view ---------------------
-const fpFrom = (o) => ({ rows: 'auto', ratio: 300, poc: true, minVol: 0, ...o });
+// Its settings, each tab's (S.fpSet): rows, Imbalance % and POC as saved before; what came later takes its default in
+// settings saved before. minVol (always 0, with no control) gave way to minDiff. minDiff: the contracts an imbalance's
+// stronger side needs over the weaker one; empty: an imbalance against an empty row; marks: imbalances marked beside the
+// numbers and where they don't show; stack: the rows a stacked imbalance needs (0: none); extend: how far its zone goes
+// ('through': until price trades through it, 'touch': until it trades at it, 'off': its bar only); stats: the bar
+// statistics rows shown, studies.js FP_STATS's keys in that order.
+function fpFrom(o) {
+  o = o && typeof o === 'object' ? o : {};
+  const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  const keys = ['vol', 'delta', 'dpct', 'dmin', 'dmax', 'cum', 'dchg'];
+  return { rows: o.rows ?? 'auto', ratio: o.ratio ?? 300, poc: o.poc ?? true, minDiff: int(o.minDiff, 0, 100000, 10), empty: o.empty === true,
+    marks: o.marks !== false, stack: o.stack === 0 ? 0 : int(o.stack, 2, 10, 3), extend: ['through', 'touch', 'off'].includes(o.extend) ? o.extend : 'through',
+    stats: Array.isArray(o.stats) ? keys.filter((k) => o.stats.includes(k)) : ['vol', 'delta', 'cum'] };
+}
 function loadFpSet() {
   let o = {};
   try { o = JSON.parse(local.get('fpSet', '{}')) || {}; } catch { /* defaults */ }
@@ -675,8 +874,8 @@ S.fp = new Map();   // bar number (seq: bars can share an open time) -> {rows: [
 const rgbPrefix = (hex) => `rgba(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}, `;
 const fpPrim = new FootprintPrimitive(() => (S.st.fp === 'off' || S.ext ? null : {
   mode: S.st.fp, bars: S.bars, fp: S.fp, tick: inst().tick_size, rows: S.fpSet.rows === 'auto' ? 'auto' : Number(S.fpSet.rows),
-  ratio: S.fpSet.ratio / 100, minVol: S.fpSet.minVol, poc: S.fpSet.poc, up: C.up, down: C.down,
-  upRgb: rgbPrefix(C.up), downRgb: rgbPrefix(C.down),
+  ratio: S.fpSet.ratio, minDiff: S.fpSet.minDiff, empty: S.fpSet.empty, marks: S.fpSet.marks, poc: S.fpSet.poc, stack: S.fpSet.stack,
+  extend: S.fpSet.extend, stats: S.fpSet.stats, up: C.up, down: C.down, upRgb: rgbPrefix(C.up), downRgb: rgbPrefix(C.down), bg: S.cs.bg,
 }));
 candles.attachPrimitive(fpPrim);
 // The footprint draws every bar itself (cells zoomed in, candles zoomed out), so the bar series step aside.
@@ -684,7 +883,22 @@ function fpLayout() {
   barsLayout();
   fpPrim.update();
 }
-let fpBusy = false, fpAgain = false, fpTimer = 0;
+// The bar statistics rows take the bottom of the price pane: the price scale's bottom margin goes up above them, so the
+// bars fit clear of them, and the volume bars sit on them (shorter with many rows). Again when the pane's height changes.
+let fpMarginsAt = -1;
+function fpMargins() {
+  const rows = S.st.fp !== 'off' && !S.ext ? S.fpSet.stats.length : 0, h = ppSize().height;
+  const band = rows && h > 0 ? Math.min(0.4, fpStatsHeight(rows) / h) : 0;
+  if (Math.abs(band - fpMarginsAt) < 0.002) return;
+  fpMarginsAt = band;
+  candles.priceScale().applyOptions({ scaleMargins: { top: 0.2, bottom: band ? band + 0.05 : 0.1 } });
+  vol.priceScale().applyOptions({ scaleMargins: { top: Math.min(0.82, 0.94 - band), bottom: band } });
+}
+new ResizeObserver(() => fpMargins()).observe($('#chart'));
+// fpBack: the bars before the view asked for too, for the stacked zones that can reach into it (fpBackSet)
+let fpBusy = false, fpAgain = false, fpTimer = 0, fpBack = 0;
+const fpBackSet = () => { fpBack = S.fpSet.stack && S.fpSet.extend !== 'off' ? FP_ZONE_BACK : 0; };
+fpBackSet();
 const fpSchedule = (delay = 150) => { clearTimeout(fpTimer); fpTimer = setTimeout(fpFetch, delay); };
 // Fetches the bars in view that are not cached yet, and the forming bar every time.
 async function fpFetch(onlyLast = false) {
@@ -693,7 +907,10 @@ async function fpFetch(onlyLast = false) {
   const ts = chart.timeScale(), r = ts.getVisibleLogicalRange(), n = S.bars.length;
   if (!r || ts.options().barSpacing < FP_MIN_SPACING) return;
   if (fpBusy) { fpAgain = true; return; }
-  const i0 = Math.max(0, Math.floor(r.from) - 1), i1 = Math.min(n - 1, Math.ceil(r.to) + 1);
+  let i0 = Math.max(0, Math.floor(r.from) - 1);
+  const i1 = Math.min(n - 1, Math.ceil(r.to) + 1);
+  // and up to fpBack bars before them, as far as one request goes (400 bars, 8 days)
+  for (let k = 0; k < fpBack && i0 > 0 && i1 - i0 < 390 && S.bars[i1].t - S.bars[i0 - 1].t < 7 * 86_400_000; k++) i0 -= 1;
   const need = [];
   for (let i = onlyLast === true ? Math.max(i0, n - 1) : i0; i <= i1; i++) if (i === n - 1 || !S.fp.has(S.bars[i].seq)) need.push(i);
   if (!need.length) return;
@@ -738,20 +955,103 @@ setInterval(() => {
   const r = chart.timeScale().getVisibleLogicalRange();
   if (!S.replay && r && r.to >= S.bars.length - 1) fpFetch(true);
 }, 1000);
-function renderFpMenu() {
-  $('#fp-rows').value = String(S.fpSet.rows);
-  $('#fp-ratio').value = S.fpSet.ratio;
-  $('#fp-poc').checked = !!S.fpSet.poc;
+// Its Studies panel: Show, Rows, Imbalance % and POC (index.html), then the minimum difference, Settings… (all of
+// them, in the Indicators dialog) and what the imbalance rules are now.
+{
+  const p = document.querySelector('#st-panels .stp[data-p="fp"]'), row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<label class="inline" title="The contracts an imbalance's stronger side needs over the weaker one (NinjaTrader's minimum delta for imbalance)">Min. difference
+    <input type="number" id="fp-min" min="0" max="100000" step="1" style="width:64px"></label><span class="grow"></span>
+    <button type="button" id="fp-set" title="Imbalances, stacked imbalance zones, bar statistics rows">Settings…</button>`;
+  p.querySelector('.hint').before(row);
+  p.querySelector('.hint').id = 'fp-info';
 }
-function fpSettingsChanged() { local.set('fpSet', JSON.stringify(S.fpSet)); lookStore('fp', { ...S.fpSet }); fpPrim.update(); }
-$('#fp-rows').onchange = (e) => { S.fpSet.rows = e.target.value; fpSettingsChanged(); };
+const FP_EXTEND = [['through', 'Until traded through'], ['touch', 'Until touched'], ['off', 'No (their bar only)']];
+function renderFpMenu() {
+  const f = S.fpSet;
+  $('#fp-rows').value = String(f.rows);
+  $('#fp-ratio').value = f.ratio;
+  $('#fp-poc').checked = !!f.poc;
+  $('#fp-min').value = f.minDiff;
+  const stats = FP_STATS.filter(([k]) => f.stats.includes(k)).map(([, name]) => name.toLowerCase());
+  $('#fp-info').textContent = `Imbalance: ${f.ratio}% of the diagonal row and ${f.minDiff} more contracts${f.empty ? '' : ', not against an empty row'}. `
+    + `Stacked: ${f.stack ? `${f.stack} rows, ${f.extend === 'off' ? 'in their bar' : `zones until ${f.extend === 'touch' ? 'touched' : 'traded through'}`}` : 'off'}. `
+    + `Under the bars: ${stats.length ? stats.join(', ') : 'nothing'}. Numbers from bars about 40px wide. From stored trades: backfilled history has none.`;
+}
+function fpSettingsChanged() {
+  local.set('fpSet', JSON.stringify(S.fpSet));
+  lookStore('fp', { ...S.fpSet });
+  const was = fpBack;
+  fpBackSet();
+  fpMargins();
+  fpPrim.update();
+  if (fpBack > was) fpSchedule();   // zones on: the bars before the view too
+}
+const fpSetOne = (o) => { S.fpSet = fpFrom({ ...S.fpSet, ...o }); fpSettingsChanged(); renderFpMenu(); };
+$('#fp-rows').onchange = (e) => fpSetOne({ rows: e.target.value });
 $('#fp-ratio').onchange = (e) => {
   const v = Math.round(Number(e.target.value));
   if (!(v >= 101 && v <= 2000)) { e.target.value = S.fpSet.ratio; toast('Imbalance: 101 to 2000%'); return; }
-  S.fpSet.ratio = v;
-  fpSettingsChanged();
+  fpSetOne({ ratio: v });
 };
-$('#fp-poc').onchange = (e) => { S.fpSet.poc = e.target.checked; fpSettingsChanged(); };
+$('#fp-poc').onchange = (e) => fpSetOne({ poc: e.target.checked });
+$('#fp-min').onchange = (e) => {
+  const v = Number(e.target.value);
+  if (!(Number.isInteger(v) && v >= 0 && v <= 100000)) { e.target.value = S.fpSet.minDiff; toast('Min. difference: 0 to 100000 contracts'); return; }
+  fpSetOne({ minDiff: v });
+};
+$('#fp-set').onclick = () => { if (S.st.fp === 'off' && !('fp' in S.stHidden)) stSet(stItem('fp'), true); openInd('fp'); };
+// ---- in the Indicators dialog ('fp'): every footprint setting, in NinjaTrader's property grid, this tab's own --------
+const FP_STAT_HELP = {
+  vol: "The bar's volume.", delta: "Buys at the ask less sells at the bid, from the trades with a side (as the Cumulative delta indicator's).",
+  dpct: 'Delta as a % of the volume.', dmin: 'The lowest the delta was during the bar, trade by trade from its first trade.',
+  dmax: 'The highest the delta was during the bar, trade by trade from its first trade.',
+  cum: 'The deltas added up from the session\'s first bar: the 17:00 CT open, or on an RTH chart the regular-hours open.',
+  dchg: "This bar's delta less the bar before's.",
+};
+function fpSchema() {
+  return [
+    { name: 'rows', group: 'Cells', label: 'Ticks per row', choices: ['auto', '1', '2', '4', '5', '10'], description: 'auto: grouped so the numbers fit at the zoom shown.' },
+    { name: 'poc', group: 'Cells', label: 'POC', type: 'bool', description: "Each bar's row with the most volume, boxed in yellow." },
+    { name: 'ratio', group: 'Imbalances', label: 'Imbalance %', type: 'int', min: 101, max: 2000,
+      description: 'Diagonal: the buyers at a row against the sellers one row down, the sellers against the buyers one row up. 300: at least three times.' },
+    { name: 'minDiff', group: 'Imbalances', label: 'Minimum difference', type: 'int', min: 0, max: 100000,
+      description: 'Contracts the stronger side needs over the weaker one, as NinjaTrader\'s minimum delta for imbalance. 10: 15 against 5 counts, 6 against 2 does not.' },
+    { name: 'empty', group: 'Imbalances', label: 'Against an empty row', type: 'bool',
+      description: 'Off: a row where the other side traded nothing is never an imbalance. On: it is when the minimum difference is met.' },
+    { name: 'marks', group: 'Imbalances', label: 'Markers', type: 'bool',
+      description: 'A bar of the up color on the right edge of a buy imbalance, the down color on the left of a sell one, in every mode; zoomed out, ticks beside the candles.' },
+    { name: 'stack', group: 'Stacked imbalances', label: 'Rows in a stack', type: 'int', min: 0, max: 10,
+      description: 'Rows in a row with an imbalance on the same side that make a stacked imbalance zone. 0: none.' },
+    { name: 'extend', group: 'Stacked imbalances', label: 'Extend zones', choices: FP_EXTEND.map(([, t]) => t),
+      description: 'Through: until a later bar trades a tick past the far side (below a buy zone, above a sell zone). Touched: until a later bar trades at any of its prices.' },
+    ...FP_STATS.map(([k, name]) => ({ name: `st_${k}`, group: 'Bar statistics', label: name, type: 'bool', description: FP_STAT_HELP[k] })),
+  ];
+}
+function fpDlgValues(f) {
+  return { rows: String(f.rows), poc: !!f.poc, ratio: f.ratio, minDiff: f.minDiff, empty: f.empty, marks: f.marks, stack: f.stack,
+    extend: FP_EXTEND.find(([k]) => k === f.extend)[1], ...Object.fromEntries(FP_STATS.map(([k]) => [`st_${k}`, f.stats.includes(k)])) };
+}
+function fpAdapter() {
+  const values = () => fpDlgValues(S.fpSet), defaults = () => fpDlgValues(fpFrom({}));
+  return {
+    key: 'fp', presetKey: 'fp', std: true, title: 'Footprint', version: '', colorFormat: 'hex', defaultsName: 'the defaults',
+    note: "Bid x ask per price from the stored trades, as NinjaTrader's Volumetric bars, in the chart's candle colors. "
+      + "This tab's own (on every device).",
+    shown: () => S.st.fp !== 'off', show: (on) => hideStudy('fp', !on),
+    schema: fpSchema, defaults,
+    overrides: () => { const v = values(), d = defaults(); return Object.fromEntries(Object.entries(v).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k]))); },
+    perSymbol: () => ({}), symbolNames: [],
+    async save(d) {
+      const v = { ...defaults(), ...d };
+      if (v.stack === 1) throw new Error('Rows in a stack: 0 (none) or 2 to 10');
+      S.fpSet = fpFrom({ rows: v.rows, poc: v.poc, ratio: v.ratio, minDiff: v.minDiff, empty: v.empty, marks: v.marks, stack: v.stack,
+        extend: FP_EXTEND.find(([, t]) => t === v.extend)?.[0], stats: FP_STATS.map(([k]) => k).filter((k) => v[`st_${k}`]) });
+      fpSettingsChanged();
+      renderFpMenu();
+    },
+  };
+}
 
 // ---- Tatanka indicator settings: every NinjaTrader property of the TPO Profile, Gap Analysis, HTF EMA, If/Then and
 // Level Lines with NinjaTrader's default (the server's nt_schema.json), the changes stored on the server for every
@@ -763,12 +1063,12 @@ const indDefaults = (key) => Object.fromEntries((S.ind.schema[key]?.settings || 
 // Whose per-symbol values a symbol's chart has: Level Lines on a micro, its full-size contract's (MES: ES's), as
 // NinjaTrader's Sharing mode shares them (the server's SHARE).
 const indSym = (key, sym = S.symbol) => S.ind.share?.[baseOf(key)]?.[sym] || sym;
-function indValues(key, sym = S.symbol) {   // key: a study's, or another of it ('pvp_2'): the same starting settings
+function indValues(key, sym = S.symbol, set = tabSet()) {   // key: a study's, or another of it ('pvp_2'): the same starting settings; set: the tab's settings, this one's when none are given
   // Level Lines 2 and on: the range and levels are this chart's (Sharing Off), not the symbol's; the first one's are the
   // symbol's only, never the chart's
   const b = baseOf(key), mine = b === 'lines' && key !== b, own = mine ? {} : S.ind.symbols[b]?.[indSym(b, sym)] || {};
   const symNames = mine ? [] : S.ind.per_symbol?.[b] || [];
-  const tab = Object.fromEntries(Object.entries(tabSet()[key] || {}).filter(([n]) => !symNames.includes(n)));
+  const tab = Object.fromEntries(Object.entries(set[key] || {}).filter(([n]) => !symNames.includes(n)));
   const v = { ...indDefaults(b), ...(S.ind.overrides[b] || {}), ...own, ...tab };   // this tab's settings last
   if (key === 'ifthen' && !own.InstrumentLabel) v.InstrumentLabel = sym;   // NinjaTrader's "ES" is per chart
   return v;
@@ -831,44 +1131,184 @@ S.dsmaPrep = null;
 const dsmaLines = [0, 1, 2, 3].map(() => chart.addSeries(L.LineSeries, { ...lineOpts, lastValueVisible: true, title: '' }));
 
 const timeOf = (b) => (isTime() ? b.t / 1000 : b.seq);
-function vwapPoint(b, at, k) {  // k = 0 for the VWAP, +-n for the n-sigma bands
-  const m = b.st?.[at], sd = b.st?.[at + 1];
-  return m == null ? { time: timeOf(b) } : { time: timeOf(b), value: m + k * sd };
+// ---- drawing the chart's VWAPs: each one's lines from its period's values on the bars, the fills between its bands
+S.vwx = {};   // key -> { lines: its series (AV_PLOTS), vals: [VWAP, band basis, its period] per bar, sig: as drawn }
+const vwShown = () => (S.ext ? [] : vwKeys().filter((k) => S.st[k]));
+function vwSeries(key) {   // its lines, made the first time it shows
+  let x = S.vwx[key];
+  if (!x) {
+    const pf = S.priceFormat ? { priceFormat: S.priceFormat } : {};
+    x = S.vwx[key] = { lines: Object.fromEntries(AV_PLOTS.map(([k]) => [k, chart.addSeries(L.LineSeries, { ...lineOpts, ...pf })])), vals: [], sig: '' };
+    priceOnlyLayout();   // "Scale on price only" holds for its lines too
+    if (S.layersReady) layerSeries();   // and they go in its layer
+  }
+  return x;
+}
+function vwDrop(key) { const x = S.vwx[key]; if (!x) return; Object.values(x.lines).forEach((l) => chart.removeSeries(l)); delete S.vwx[key]; vwPrim.update(); }
+// The period a bar's value belongs to, where the line starts over (its fills are not drawn across): the session's or RTH
+// day's trade date, else its week (from Monday), month, quarter or year, a holiday halt's session counted toward the next
+// trading day as on the server (taTradeDay).
+function vwPeriod(anchor, t) {
+  if (anchor === 'session' || anchor === 'rth') return sessionDay(t);
+  const d = taTradeDay(t);
+  if (anchor === 'week') return String(Math.floor((Date.parse(`${d}T00:00:00Z`) / 86_400_000 + 3) / 7));
+  return anchor === 'month' ? d.slice(0, 7) : anchor === 'quarter' ? `${d.slice(0, 4)}Q${Math.floor((d.slice(5, 7) - 1) / 3)}` : d.slice(0, 4);
+}
+// [VWAP, band basis, its period] at bar b: the server's VWAP and standard deviation for the anchor period (bar.st), the
+// basis the standard deviation or 1% of the VWAP (Percentage bands); null where there is none (RTH, outside its hours).
+// (period false: not needed, the values only)
+function vwVal(a, b, period = true) {
+  const at = VW_ANCHORS[a.anchor].at, m = b.st?.[at];
+  return m == null ? null : [m, vwapBasis(m, b.st[at + 1] ?? 0, a.mode === 'pct'), period ? vwPeriod(a.anchor, b.t) : null];
+}
+// A line is drawn when its VWAP is on, the line is on and its band is on (the legend's eye: the VWAP off, S.st).
+const vwDrawn = (key, a, k, band) => !!S.st[key] && !S.ext && a.plots[k].on && (!band || a.bands[band - 1].on);
+function vwDraw(key, a = vwOf(key)) {   // all of its lines, from the bars
+  const x = vwSeries(key);
+  x.vals = S.st[key] && !S.ext ? S.bars.map((b) => vwVal(a, b)) : [];
+  for (const [k, , band] of AV_PLOTS) {
+    const drawn = vwDrawn(key, a, k, band);
+    x.lines[k].applyOptions({ ...lineLook(a.plots[k]), visible: drawn, lastValueVisible: a.axis });
+    x.lines[k].setData(drawn ? S.bars.map((b, i) => avPoint(a, k, band, b, x.vals[i])) : []);
+  }
+  x.sig = JSON.stringify([!!S.st[key], !!S.ext, a]);
+}
+// Draws the ones whose settings, or on and off, changed (all: the bars changed), and takes away those gone.
+function vwRender(all = false) {
+  const keys = vwKeys();
+  for (const k of Object.keys(S.vwx)) if (!keys.includes(k)) vwDrop(k);
+  for (const k of keys) {
+    const a = vwOf(k), on = !!S.st[k] && !S.ext;
+    if (!on && !S.vwx[k]) continue;   // never shown: no lines yet
+    if (all || S.vwx[k]?.sig !== JSON.stringify([!!S.st[k], !!S.ext, a])) vwDraw(k, a);
+  }
+  vwPrim.update();
+}
+// A bar's new values (a trade), on the lines drawn: the forming bar's, or a new one's (applyBars: before it is in S.bars,
+// where it goes by its number).
+function vwLive(b) {
+  const last = S.bars.at(-1), i = !last || b.seq > last.seq ? S.bars.length : S.bars.length - 1 - (last.seq - b.seq);
+  if (i < 0) return;
+  for (const k of vwShown()) {
+    const x = S.vwx[k], a = vwOf(k);
+    if (!x) continue;
+    const val = x.vals[i] = vwVal(a, b);
+    for (const [p, , band] of AV_PLOTS) if (vwDrawn(k, a, p, band)) x.lines[p].update(avPoint(a, p, band, b, val));
+  }
+}
+// The fills between each band pair (over it when two are on, as TradingView's), not across a new period's start.
+const vwPrim = new AnchoredVwapPrimitive(() => vwShown().filter((k) => S.vwx[k]?.vals.length).map((k) => {
+  const a = vwOf(k), fill = (f) => `${rgbPrefix(f.color)}${f.op / 100})`;
+  return { i0: 0, vals: S.vwx[k].vals, color: a.plots.v.color, marker: false, name: '', bg: '',
+    fills: a.bands.map((b, j) => ({ k: b.m, on: b.on && a.fills[j].on && a.fills[j].op > 0, color: fill(a.fills[j]) })).filter((f) => f.on) };
+}), () => null);
+candles.attachPrimitive(vwPrim);
+// Its values at bar i for the legend, data window and If/Then: [label, value, color] of the VWAP and each band that is on
+// ("+1σ", "−1σ"; Percentage bands "+0.5%").
+function vwValues(key, i, a = vwOf(key)) {
+  const b = S.bars[i], v = b && vwVal(a, b, false), unit = a.mode === 'pct' ? '%' : 'σ', out = [['VWAP', v?.[0], a.plots.v.color]];
+  a.bands.forEach((band, j) => {
+    if (!band.on) return;
+    out.push([`+${band.m}${unit}`, v ? vwapBand(v[0], v[1], band.m) : null, a.plots[`u${j + 1}`].color],
+      [`−${band.m}${unit}`, v ? vwapBand(v[0], v[1], -band.m) : null, a.plots[`l${j + 1}`].color]);
+  });
+  return out;
+}
+function vwDataCells(i) {
+  const out = [];
+  for (const k of vwShown()) {
+    const vals = vwValues(k, i);
+    if (vals[0][1] == null) continue;
+    out.push([vwName(k), px(vals[0][1])], ...vals.slice(1).map(([n, v]) => [n, v == null ? '–' : px(v)]));
+  }
+  return out;
 }
 function setStudyData() {
-  for (const w of VWAPS) {
-    w.mid.setData(S.bars.map((b) => vwapPoint(b, w.at, 0)));
-    for (const band of w.bands) {
-      band.up.setData(S.bars.map((b) => vwapPoint(b, w.at, band.k)));
-      band.dn.setData(S.bars.map((b) => vwapPoint(b, w.at, -band.k)));
-    }
-  }
+  vwRender(true);
   drawAvwap();
+  orRender();
 }
-function updateStudyBar(b) {
-  for (const w of VWAPS) {
-    w.mid.update(vwapPoint(b, w.at, 0));
-    for (const band of w.bands) { band.up.update(vwapPoint(b, w.at, band.k)); band.dn.update(vwapPoint(b, w.at, -band.k)); }
-  }
-}
+function updateStudyBar(b) { vwLive(b); orSchedule(); }
 function applyStudyVisibility() {
-  for (const w of VWAPS) {
-    const on = !!S.st[w.key];
-    w.mid.applyOptions({ visible: on });
-    for (const band of w.bands) {
-      const v = on && !!S.st[`b${band.k}`];
-      band.up.applyOptions({ visible: v });
-      band.dn.applyOptions({ visible: v });
-    }
-  }
-  avwap.applyOptions({ visible: anchorMs() != null });
+  vwRender();
+  orFeed();
   if (S.layersReady) applyLayers();   // which studies are on decides each one's pass
-  const any = S.st.ve || S.st.vr || MULTI.some((b) => instKeys(b).some((k) => S.st[k])) || S.st.right !== 'off' || S.st.amt || S.st.tpo || S.st.gap || S.st.dsma || S.st.ifthen || S.st.fp !== 'off' || anchorMs() != null || S.indCfg.length > 0;
+  const any = vwShown().length > 0 || orShown().length > 0 || MULTI.some((b) => instKeys(b).some((k) => S.st[k])) || S.st.right !== 'off' || S.st.amt || S.st.tpo || S.st.gap || S.st.dsma || S.st.ifthen || S.st.fp !== 'off' || avShown().length > 0 || S.indCfg.length > 0 || !!S.st.lvidx;
   $('#st-btn').classList.toggle('on', !!any);
 }
 
-const anchorKey = () => `anchor:${S.symbol}`;
-function anchorMs() { const v = parseInt(local.get(anchorKey(), ''), 10); return Number.isFinite(v) ? v : null; }
+// ---- anchored VWAPs, as TradingView's Anchored VWAP: several on a chart, each with its own anchor, source, bands
+// (standard deviation or percentage, three, each with its multiplier) and the look of each line and fill ------------
+// Each one is the chart's own, kept with its other studies (the open tab's, or its linked tabs' shared set; a layout's
+// chart its own), for the symbol it was put on: switched to another symbol, the chart shows that one's. S.av: the
+// chart's list (every symbol's), as saved; S.avx: id -> what is drawn for one shown (its lines, its values per bar).
+const AV_MAX = 10;   // on a chart, for one symbol
+const AV_COLORS = ['#f06292', '#ffb74d', '#4fc3f7', '#aed581', '#ba68c8', '#fff176', '#4db6ac', '#e57373'];
+const AV_SRC_NAMES = { hlc3: 'hlc3 (typical)', close: 'close', ohlc4: 'ohlc4', hl2: 'hl2 (median)' };
+const avId = () => `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+// One as saved, its settings checked and the missing ones TradingView's: hlc3, standard deviation, band 1 on (x1), 2
+// and 3 off (x2, x3); the bands in the VWAP's color as the session VWAP's, each pair's fill 8% of it; its price on the
+// axis and its name on the line (the band look: vwapLook, as the chart's other VWAPs).
+function avClean(o) {
+  if (!o || typeof o !== 'object' || typeof o.sym !== 'string' || !o.sym || !Number.isFinite(o.t)) return null;
+  const on = (v, d) => (typeof v === 'boolean' ? v : d);
+  return {
+    id: typeof o.id === 'string' && /^[\w-]{1,24}$/.test(o.id) ? o.id : avId(), sym: o.sym, t: Math.round(o.t),
+    src: Object.hasOwn(AV_SOURCES, o.src ?? '') ? o.src : 'hlc3', ...vwapLook(o, hex6(o.plots?.v?.color) || AV_COLORS[0], VW_FRESH),
+    label: on(o.label, true), hidden: on(o.hidden, false), ...(o.old === true ? { old: true } : {}),
+  };
+}
+function avNew(t, sym = S.symbol) {   // a new one: the first color its symbol's others on the chart don't have
+  const used = S.av.filter((a) => a.sym === sym).map((a) => a.plots.v.color);
+  return avClean({ sym, t, plots: { v: { color: AV_COLORS.find((c) => !used.includes(c)) || AV_COLORS[used.length % AV_COLORS.length] } } });
+}
+function avLoad() { const a = ownTab() ? ownTab().own.avwaps : rawLocal('avwaps', []); return Array.isArray(a) ? a.map(avClean).filter(Boolean) : []; }
+S.av = avLoad();
+S.avx = {};
+function avSave() {
+  if (!studyStore('avwaps', S.av.map((a) => JSON.parse(JSON.stringify(a))))) local.set('avwaps', JSON.stringify(S.av));
+  cellPost('state');
+}
+const avShown = () => (S.ext ? [] : S.av.filter((a) => a.sym === S.symbol));
+// Its name, the anchor on the CT clock: "AVWAP Nov 20 08:30"
+const avName = (a) => `AVWAP ${fmtDay.format(a.t)} ${fmtHM.format(a.t)}`;
+// Before, one anchor per symbol was kept for every chart (anchor:ES), so it showed on all of them. Once, the first
+// chart of the layout that shows its symbol (by its place: chart 1, then 2..., whichever loads first) takes it as its
+// own anchored VWAP and the old key goes: no other chart shows it, and the next load finds nothing to take. A single
+// chart (a phone shows a layout's first) is the first.
+function avMigrate() {
+  if (TK_MULTI) return;
+  const k = `anchor:${S.symbol}`, old = local.get(k, null);
+  if (old == null || avEarlierChart(S.symbol)) return;   // an earlier chart of the layout takes it when it loads
+  local.del(k);
+  const t = parseInt(old, 10);   // '': one cleared before
+  if (!Number.isFinite(t) || S.av.filter((a) => a.sym === S.symbol).length >= AV_MAX) return;
+  S.av.push({ ...avNew(t), old: true });   // (a layout's chart opening for the first time doesn't copy it)
+  avSave();
+}
+// Whether a chart before this one in the layout (by its place, not by which loaded first) shows `sym`.
+function avEarlierChart(sym) {
+  if (!TK_CELL) return false;   // a single chart, or the layout's first
+  const want = String(sym).toUpperCase();
+  for (let c = 0; c < TK_CELL; c++) if (tkCellSym(c) === want) return true;
+  return false;
+}
+// The chart shows another symbol (and at each hello, the first too): that one's, drawn when its bars come, and an old
+// anchor of it comes to this chart.
+function avSymbolChanged() {
+  for (const id of Object.keys(S.avx)) if (!avShown().some((a) => a.id === id)) avDrop(id);   // (a reconnect's: the same ones stay)
+  avPrim.update();
+  avMigrate();
+}
+function avFollow(list) {   // a tab's (applyStudyState)
+  const av = (Array.isArray(list) ? list : []).map(avClean).filter(Boolean);
+  if (JSON.stringify(av) === JSON.stringify(S.av)) return;
+  S.av = av;
+  drawAvwap();
+  applyStudyVisibility();
+}
+// The earliest anchor of the ones shown (loaded back to: applyHistory), or null.
+function anchorMs() { const t = avShown().filter((a) => !a.hidden).map((a) => a.t); return t.length ? Math.min(...t) : null; }
 // An anchor before the bars loaded is loaded back to (applyHistory) when the most a chart holds (OLDER_MAX) can reach
 // it. Minute and longer bars: not when the bars back to it are over that, counted by the clock (5 trading days a week,
 // 23 hours a day or the RTH hours) or at the loaded bars' own pace (a quiet minute has no bar), whichever is fewer, a
@@ -887,17 +1327,110 @@ function avwapReach(anchor, key) {
   const pace = back * (n - 1) / Math.max(1, S.bars[n - 1].t - S.bars[0].t);
   return n + Math.min(clock, pace) * 0.9 <= OLDER_MAX;
 }
-function drawAvwap() {
-  const a = anchorMs();
-  // 2D and 3D bars hold a weekend or a holiday as often as not: each one runs to the next one's open (barEnd). An RTH
-  // chart's bars end at the RTH close (barCloseMs), hours before a day or an hour is up: an anchor in the night is
-  // the next day's.
-  const period = !isTime() ? 0 : S.rth && !S.ext && inst().rth ? barCloseMs : daysSpec(S.spec) ? Infinity : specSeconds(S.spec) * 1000;
-  avwap.setData(a == null ? [] : anchoredVwap(S.bars, a, timeOf, period));
-  avwap.applyOptions({ visible: a != null });
-  let info = 'Tap "Set anchor", then tap a bar.';
-  if (a != null) info = `Anchored ${ax.full.format(a)} ${zs(a)}${S.bars.length && a < S.bars[0].t ? ' (before loaded bars: starts at the first bar)' : ''}`;
-  $('#av-info').textContent = info;
+// The anchor not reached: not tried again on each load when the chart is full or the stored history ended (it is when
+// NinjaTrader didn't answer, or on an error).
+function avwapMissed(anchor, akey) {
+  const o = S.older, ended = !!o && !o.more && !o.waiting;
+  if (anchor != null && S.bars[0]?.t > anchor && (S.bars.length >= OLDER_MAX || ended)) avwapFar.add(akey);
+}
+// One anchored before the bars loaded (typed, or a quick anchor): the older bars back to it, as a load does.
+function avBack() {
+  const anchor = anchorMs(), akey = `${S.symbol}|${S.spec}|${S.rth}|${anchor}`;
+  if (anchor == null || !S.bars.length || anchor >= S.bars[0].t || !avwapReach(anchor, akey)) return;
+  olderUntil(() => S.bars[0].t <= anchor, () => drawAvwap(), () => avwapMissed(anchor, akey));
+}
+// How long the chart's bars are, for the bar an anchor falls in (anchoredStart). 2D and 3D bars hold a weekend or a
+// holiday as often as not: each one runs to the next one's open (barEnd). An RTH chart's bars end at the RTH close
+// (barCloseMs), hours before a day or an hour is up: an anchor in the night is the next day's.
+const avwapPeriod = () => (!isTime() ? 0 : S.rth && !S.ext && inst().rth ? barCloseMs : daysSpec(S.spec) ? Infinity : specSeconds(S.spec) * 1000);
+// A line is drawn when it is on, its band is on, and the anchored VWAP isn't hidden (the legend's eye).
+const avDrawn = (a, k, band) => !a.hidden && a.plots[k].on && (!band || a.bands[band - 1].on);
+function avOf(a) {   // its drawing, made the first time it shows
+  let x = S.avx[a.id];
+  if (!x) {
+    const pf = S.priceFormat ? { priceFormat: S.priceFormat } : {};
+    x = S.avx[a.id] = { lines: Object.fromEntries(AV_PLOTS.map(([k]) => [k, chart.addSeries(L.LineSeries, { ...lineOpts, ...pf })])),
+      i0: -1, vals: [], run: null, done: 0, doneSeq: null, bars: null };
+    priceOnlyLayout();   // "Scale on price only" holds for its lines too
+    if (S.layersReady) layerSeries();   // and they go in the anchored VWAP's layer
+  }
+  return x;
+}
+function avDrop(id) { const x = S.avx[id]; if (!x) return; Object.values(x.lines).forEach((s) => chart.removeSeries(s)); delete S.avx[id]; }
+function avLook(a) {   // its lines' look, which are drawn, and their prices on the axis (Labels on the price scale)
+  const x = avOf(a);
+  for (const [k, , band] of AV_PLOTS) x.lines[k].applyOptions({ ...lineLook(a.plots[k]), visible: avDrawn(a, k, band), lastValueVisible: a.axis });
+}
+// [VWAP, band basis] at a bar, from the run's [VWAP, standard deviation]
+const avVal = (a, v) => v && [v[0], vwapBasis(v[0], v[1], a.mode === 'pct')];
+function avPoint(a, k, band, b, val) {   // a line's point at bar b: the VWAP, or a band its multiplier of the basis away
+  if (!val) return { time: timeOf(b) };
+  return { time: timeOf(b), value: band ? vwapBand(val[0], val[1], (k[0] === 'l' ? -1 : 1) * a.bands[band - 1].m) : val[0] };
+}
+function avFull(a, x, i0) {
+  const run = new AnchoredVwapRun(a.src), n = S.bars.length, vals = [];
+  for (let i = i0; i < n; i++) vals.push(avVal(a, run.step(S.bars[i], i < n - 1)));
+  Object.assign(x, { i0, vals, run, done: n - 1, doneSeq: n > 1 ? S.bars[n - 2].seq : null, bars: S.bars });
+  for (const [k, , band] of AV_PLOTS) x.lines[k].setData(avDrawn(a, k, band) ? vals.map((v, j) => avPoint(a, k, band, S.bars[i0 + j], v)) : []);
+}
+// New and forming bars only, as the indicators (indLive): closed bars step it on, the forming bar is a step not kept.
+// false: the bars before changed, so from the anchor again.
+function avLive(a, x) {
+  const n = S.bars.length;
+  if (x.bars !== S.bars || x.done > n - 1 || (x.done > x.i0 && S.bars[x.done - 1].seq !== x.doneSeq)) return false;
+  for (let i = x.done; i < n; i++) {
+    const val = x.vals[i - x.i0] = avVal(a, x.run.step(S.bars[i], i < n - 1));
+    for (const [k, , band] of AV_PLOTS) if (avDrawn(a, k, band)) x.lines[k].update(avPoint(a, k, band, S.bars[i], val));
+  }
+  x.vals.length = n - x.i0;
+  x.done = n - 1;
+  x.doneSeq = n > 1 ? S.bars[n - 2].seq : null;
+  return true;
+}
+// Draws the chart's anchored VWAPs for its symbol (live: a new trade, only the last bars), and takes away the lines of
+// ones no longer shown.
+function drawAvwap(live = false) {
+  const shown = avShown(), period = avwapPeriod();
+  for (const id of Object.keys(S.avx)) if (!shown.some((a) => a.id === id)) avDrop(id);
+  for (const a of shown) {
+    const x = avOf(a), i0 = S.bars.length ? anchoredStart(S.bars, a.t, period) : -1;
+    if (!live) avLook(a);
+    if (i0 < 0) {   // no bar at or after its anchor
+      if (x.i0 >= 0 || !live) Object.values(x.lines).forEach((s) => s.setData([]));
+      Object.assign(x, { i0: -1, vals: [], run: null, bars: null });
+    } else if (!(live && x.i0 === i0 && !S.indDirty && avLive(a, x))) avFull(a, x, i0);
+  }
+  avPrim.update();
+  if (!live) renderAvInfo();
+}
+// The fills, ▲ markers and names (studies.js); a marker only where its anchor is on the bars loaded.
+const avState = (a) => {
+  const x = S.avx[a.id], fill = (f) => `${rgbPrefix(f.color)}${f.op / 100})`;
+  return { i0: x.i0, vals: x.vals, color: a.plots.v.color, marker: !!S.bars.length && a.t >= S.bars[0].t, name: a.label ? avName(a) : '',
+    bg: hex6(S.cs.bg) ? `${rgbPrefix(S.cs.bg)}0.75)` : '',
+    fills: a.bands.map((b, j) => ({ k: b.m, on: b.on && a.fills[j].on && a.fills[j].op > 0, color: fill(a.fills[j]) })).filter((f) => f.on) };
+};
+const avPrim = new AnchoredVwapPrimitive(() => avShown().filter((a) => !a.hidden && S.avx[a.id]?.i0 >= 0).map(avState), (i) => S.bars[i]?.l);
+candles.attachPrimitive(avPrim);
+// Its values at bar i ([VWAP, band basis]), or null
+function avAt(a, i) { const x = S.avx[a.id]; return x && x.i0 >= 0 && i >= x.i0 ? x.vals[i - x.i0] || null : null; }
+// Its lines' values at bar i for the legend and data window: [name, value, color], the bands that are on.
+function avValues(a, i) {
+  const v = avAt(a, i), unit = a.mode === 'pct' ? '%' : 'σ', out = [['VWAP', v?.[0], a.plots.v.color]];
+  a.bands.forEach((b, j) => {
+    if (!b.on) return;
+    out.push([`+${b.m}${unit}`, v && vwapBand(v[0], v[1], b.m), a.plots[`u${j + 1}`].color], [`−${b.m}${unit}`, v && vwapBand(v[0], v[1], -b.m), a.plots[`l${j + 1}`].color]);
+  });
+  return out;
+}
+function avDataCells(i) {
+  const out = [];
+  for (const a of avShown()) {
+    if (a.hidden || !avAt(a, i)) continue;   // (a bar before its anchor: none)
+    const vals = avValues(a, i);
+    out.push([avName(a), vals[0][1] == null ? '–' : px(vals[0][1])], ...vals.slice(1).map(([k, v]) => [k, v == null ? '–' : px(v)]));
+  }
+  return out;
 }
 
 // ---- standard indicators (runners in studies.js): averages on the price pane, the rest in panes below ---------
@@ -907,99 +1440,159 @@ const IND_COLORS = { ema: ['#ffb74d', '#4fc3f7', '#aed581', '#f48fb1'], sma: ['#
   rsi: ['#b39ddb'], macd: ['#4fc3f7'], stoch: ['#4fc3f7'], stochrsi: ['#b39ddb'], willr: ['#4fc3f7'], cci: ['#ffb74d'], mom: ['#4fc3f7'],
   roc: ['#4fc3f7'], adx: ['#ffd54f'], atr: ['#ffb74d'], psar: ['#e0e0e0', '#ffb74d'], supertrend: ['#26a69a'], ichimoku: ['#2962ff'],
   obv: ['#4fc3f7'], mfi: ['#b39ddb'], volma: ['#ffb74d'], rvol: ['#90a4ae'], cvd: ['#4fc3f7'], pivots: ['#ffd54f', '#4fc3f7'],
-  camarilla: ['#ffd54f', '#4fc3f7'], linreg: ['#4fc3f7', '#ffb74d'], cot: ['#ef5350'] };
-const LEGACY_PLOTS = new Set(['ema', 'sma', 'rsi', 'macd', 'atr', 'cvd', 'cot']);   // drawn as before there were more
-const COT_LINES = [['Commercials', '#ef5350'], ['Large specs', '#66bb6a'], ['Small traders', '#42a5f5']];
-const IND_SIGNAL = '#ff9800';
+  camarilla: ['#ffd54f', '#4fc3f7'], linreg: ['#4fc3f7', '#ffb74d'], cot: ['#ef5350'], kama: ['#f06292', '#4db6ac'], macross: ['#4fc3f7', '#aed581', '#f48fb1'],
+  squeeze: ['#26a69a'], chop: ['#ffb74d'], bbw: ['#4fc3f7', '#ffb74d'], aroon: ['#4fc3f7'], cmf: ['#81c784'], adl: ['#4fc3f7'], delta: ['#4fc3f7'],
+  adr: ['#ffd54f', '#4fc3f7', '#f48fb1'], swing: ['#e0e0e0'], zigzag: ['#e0e0e0', '#ffb74d'] };
+// The signal lines' orange; a new indicator pane's height against the price pane's (1): a third of the chart beside one.
+const IND_SIGNAL = '#ff9800', IND_PANE_H = 0.5;
+// A chart's indicator list as saved (a tab's, the shared set's, a template's): each copy cleaned and with an id of its
+// own. A list saved before copies kept their color and levels is shown as it was drawn, and kept that way: each copy
+// without a color picked takes the one it showed (by its place among the copies of its kind), and its levels and fills
+// as drawn then (indUpgrade). Removing one no longer recolors the others.
+function indsFrom(a) {
+  if (!Array.isArray(a)) return [];
+  const out = [], seen = {}, ids = new Set();
+  for (const x of a) {
+    let c = indClean(x);
+    if (!c) continue;
+    const k = seen[c.type] = (seen[c.type] ?? -1) + 1, pal = IND_COLORS[c.type];
+    if (!c.color && pal) c.color = pal[k % pal.length];
+    c = indUpgrade(c);
+    if (!c.id || ids.has(c.id)) c.id = indNewId(ids, out.length);
+    ids.add(c.id);
+    out.push(c);
+    if (out.length >= IND_MAX) break;
+  }
+  return out;
+}
+// A copy's id: n<place> for one saved before copies had ids (the same each time the list loads until it is saved
+// again), else random.
+function indNewId(taken, at = -1) {
+  let id = at >= 0 ? `n${at}` : '';
+  while (!id || taken.has(id)) id = Math.random().toString(36).slice(2, 10);
+  return id;
+}
 function loadInds() {
-  const a = ownTab() ? ownTab().own.inds : rawLocal('inds', []);
-  return Array.isArray(a) ? a.map(indClean).filter(Boolean).slice(0, IND_MAX) : [];
+  return indsFrom(ownTab() ? ownTab().own.inds : rawLocal('inds', []));
 }
 S.indCfg = loadInds();
-S.inds = [];          // per setting: {c, plots: [{s: series, pt}], run, vals, done, doneSeq, label}
+S.inds = [];          // per setting: {c, plots: [{s: series, pt, show, color, color2, st}], run, vals, done, doneSeq, label, extra, fill}
 S.indDirty = false;   // a closed bar changed: recompute from the first bar
 S.hoverIdx = -1;      // bar under the crosshair, for the values in the legends
 const valPt = (b, v) => (v == null || !Number.isFinite(v) ? { time: timeOf(b) } : { time: timeOf(b), value: v });
-const indLineOpts = (color, width, priceFormat, extra = {}) => ({ color, lineWidth: width, priceFormat, priceLineVisible: false, crosshairMarkerVisible: false, ...extra });
-function indFormat(c, v) {
+function indFormat(c, v, pl = null) {   // pl: the plot it is of, where that has a format of its own (ADR used: percent)
   if (v == null || !Number.isFinite(v)) return '–';
-  const f = IND_DEFS[c.type].fmt;
+  if (pl?.fmt === 'percent') return `${Math.round(v)}%`;
+  const f = IND_DEFS[c.type].fmt, p = c.scale?.precision;
+  if (p != null && c.type !== 'cot') return v.toFixed(p);
+  if (c.type === 'cvd' || c.type === 'delta') return (v > 0 ? '+' : '') + Math.round(v);
+  if (c.type === 'cot') return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v) >= 1e6 ? `${(Math.abs(v) / 1e6).toFixed(2)}M` : `${(Math.abs(v) / 1e3).toFixed(1)}K`}`;
   if (typeof f === 'number') return v.toFixed(f);
   if (f === 'volume') return Math.round(v).toLocaleString('en-US');
-  if (c.type === 'rsi') return v.toFixed(2);
-  if (c.type === 'macd') return v.toFixed(inst().decimals + 2);
-  if (c.type === 'cvd') return (v > 0 ? '+' : '') + Math.round(v);
-  if (c.type === 'cot') return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v) >= 1e6 ? `${(Math.abs(v) / 1e6).toFixed(2)}M` : `${(Math.abs(v) / 1e3).toFixed(1)}K`}`;
+  if (f === 'fine') return v.toFixed(inst().decimals + 2);
   return px(v);
 }
-const indColor = (pick, main) => ({ main, signal: IND_SIGNAL, up: C.up, down: C.down }[pick] || pick);
-// An indicator from its plots (ta.js IND_DEFS): lines, dots, histograms; levels drawn as a segment a period
-// (IndLevelsPrimitive); the Ichimoku cloud ahead of the bars (IchimokuPrimitive); a window drawn over its last bars.
-function makePlots(c, color) {
-  const def = IND_DEFS[c.type], pane = def.pane === true ? chart.panes().length : 0, add = (type, o) => chart.addSeries(type, o, pane);
-  const dec = inst().decimals, scale = def.pane === 'vol' ? { priceScaleId: 'vol', lastValueVisible: false } : {};   // the volume's scale: no tag on the price's axis
-  const pf = def.fmt === 'volume' ? { type: 'volume' } : typeof def.fmt === 'number' ? { type: 'price', precision: def.fmt, minMove: 10 ** -def.fmt }
-    : { type: 'price', precision: dec, minMove: inst().tick_size };
-  const range = def.range && (() => ({ priceRange: { minValue: def.range[0], maxValue: def.range[1] } }));
-  const plots = def.plots.map((pl) => {
-    const col = indColor(pl.color, color);
-    if (pl.kind === 'hist') {
-      return { s: add(L.HistogramSeries, { color: `${col}aa`, priceFormat: pf, priceLineVisible: false, lastValueVisible: false, ...scale }),
-        pt: (b, o) => valPt(b, o[pl.i]), pl, color: col };
-    }
-    const o = indLineOpts(col, pl.width || 1, pf, { ...scale, ...(range ? { autoscaleInfoProvider: range } : {}),
-      ...(pl.dash ? { lineStyle: L.LineStyle.Dashed } : {}),
-      ...(pl.kind === 'dots' ? { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 1.5, lastValueVisible: false } : {}),
-      ...(pl.kind === 'level' ? { lineVisible: false, lastValueVisible: false } : {}) });
-    return { s: add(L.LineSeries, o), pl, color: col,
-      pt: (b, v) => (pl.dir != null && v[1] !== pl.dir ? { time: timeOf(b) } : valPt(b, v[pl.i])) };
-  });
-  if (c.type === 'ichimoku') {   // the close, drawn displacement - 1 bars back
-    plots.push({ s: add(L.LineSeries, indLineOpts('#43a047', 1, pf, { lastValueVisible: false })), pl: { i: -1 }, color: '#43a047', lagging: true, pt: (b) => ({ time: timeOf(b) }) });
-  }
-  for (const v of def.levels || []) plots[0].s.createPriceLine({ price: v, color: C.dim, lineWidth: 1, lineStyle: L.LineStyle.Dashed, axisLabelVisible: false });
-  if (range) plots[0].s.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
-  return plots;
+// The price scale's format: the precision picked, else the indicator's (fmt).
+function indPf(c) {
+  const def = IND_DEFS[c.type], dec = inst().decimals, p = c.scale?.precision;
+  if (p != null) return { type: 'price', precision: p, minMove: 10 ** -p };
+  if (def.fmt === 'volume') return { type: 'volume' };
+  if (typeof def.fmt === 'number') return { type: 'price', precision: def.fmt, minMove: 10 ** -def.fmt };
+  if (def.fmt === 'fine') return { type: 'price', precision: dec + 2, minMove: 10 ** -(dec + 2) };
+  return { type: 'price', precision: dec, minMove: inst().tick_size };
 }
-function makeInd(c, color) {
-  const def = IND_DEFS[c.type], pane = def.pane === true ? chart.panes().length : 0, add = (type, o) => chart.addSeries(type, o, pane);
-  const dec = inst().decimals, fmt = { type: 'price', precision: dec, minMove: inst().tick_size };
-  const fine = { type: 'price', precision: dec + 2, minMove: 10 ** -(dec + 2) };
-  let plots;
-  if (!LEGACY_PLOTS.has(c.type)) plots = makePlots(c, color);
-  else if (c.type === 'ema' || c.type === 'sma') plots = [{ s: add(L.LineSeries, indLineOpts(color, 2, fmt)), pt: (b, o) => valPt(b, o[0]) }];
-  else if (c.type === 'rsi') {
-    const pf = { type: 'price', precision: 2, minMove: 0.01 }, range = () => ({ priceRange: { minValue: 0, maxValue: 100 } });
-    plots = [{ s: add(L.LineSeries, indLineOpts(color, 2, pf, { autoscaleInfoProvider: range })), pt: (b, o) => valPt(b, o[0]) },
-             { s: add(L.LineSeries, indLineOpts(IND_SIGNAL, 1, pf, { autoscaleInfoProvider: range, lastValueVisible: false })), pt: (b, o) => valPt(b, o[1]) }];
-    plots[0].s.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
-    for (const price of [70, 30]) plots[0].s.createPriceLine({ price, color: C.dim, lineWidth: 1, lineStyle: L.LineStyle.Dashed, axisLabelVisible: false });
-  } else if (c.type === 'macd') {
-    plots = [{ s: add(L.HistogramSeries, { priceFormat: fine, priceLineVisible: false, lastValueVisible: false }),
-               pt: (b, o) => ({ time: timeOf(b), value: o[2], color: (o[2] >= 0 ? C.up : C.down) + '99' }) },
-             { s: add(L.LineSeries, indLineOpts(color, 2, fine)), pt: (b, o) => valPt(b, o[0]) },
-             { s: add(L.LineSeries, indLineOpts(IND_SIGNAL, 1, fine)), pt: (b, o) => valPt(b, o[1]) }];
-  } else if (c.type === 'atr') plots = [{ s: add(L.LineSeries, indLineOpts(color, 2, fmt)), pt: (b, o) => valPt(b, o[0]) }];
-  else if (c.type === 'cot') {   // net contracts of each group: commercials, large speculators, small traders
-    plots = COT_LINES.map(([, col], k) => ({ s: add(L.LineSeries, indLineOpts(col, 2, { type: 'volume' }, { lineType: L.LineType.WithSteps })),
-      pt: (b, o) => valPt(b, o[k]) }));
-    plots[0].s.createPriceLine({ price: 0, color: C.dim, lineWidth: 1, lineStyle: L.LineStyle.Dotted, axisLabelVisible: false });
+const indColor = (pick, main) => ({ main, signal: IND_SIGNAL, up: C.up, down: C.down }[pick] || pick);
+// A color at an opacity: '#rrggbb', or '#rrggbbaa' under 100%.
+const indAlpha = (hex, op) => (op >= 100 ? hex : `${hex}${Math.floor(Math.max(0, op) * 2.55).toString(16).padStart(2, '0')}`);
+const IND_LS = () => ({ solid: L.LineStyle.Solid, dotted: L.LineStyle.Dotted, dashed: L.LineStyle.Dashed });
+// A plot's style with its colors as drawn: main is the copy's color, up and down the chart's candle colors.
+function indStyle(c, j) {
+  const st = indPlotStyle(c, j), main = c.color || '#ffffff';
+  return { ...st, color: indColor(st.color, main), ...(st.color2 ? { color2: indColor(st.color2, main) } : {}) };
+}
+// A histogram's bar color: above or below zero, or (Four colors, TradingView's) also rising or falling from the bar
+// before. alpha false: as the legend writes the value.
+function indHistColor(st, v, prev, alpha = true) {
+  let col = v >= 0 ? st.color : st.color2 || st.color;
+  if (st.four) {
+    const up = prev != null && Number.isFinite(prev) && prev < v;
+    col = st.c4[v >= 0 ? (up ? 0 : 1) : (up ? 2 : 3)];
   }
-  else {   // cumulative delta: each bar from the running total before it to the total after it
-    plots = [{ s: add(L.CandlestickSeries, { upColor: C.up, downColor: C.down, borderVisible: false, wickVisible: false, priceLineVisible: false, priceFormat: { type: 'volume' } }),
-               pt: (b, o) => ({ time: timeOf(b), open: o[0], high: Math.max(o[0], o[1]), low: Math.min(o[0], o[1]), close: o[1] }) }];
+  return alpha ? indAlpha(col, st.opacity) : col;
+}
+// An indicator from its plots (ta.js IND_DEFS) in their own style: lines, steps, dots, histograms, candles; pivots as a
+// segment a period (IndLevelsPrimitive); the Ichimoku cloud ahead of the bars (IchimokuPrimitive); levels as price
+// lines and fills under the plots (IndFillPrimitive); a window drawn over its last bars. Each plot's last value on the
+// price scale unless turned off. A plot its settings don't draw (RSI's Bollinger Bands without SMA + Bollinger Bands,
+// ta.js indOn) has no series: ind.plots holds the drawn ones, in IND_DEFS' order. at: where it draws (indPlaces: its
+// pane, its price scale, its pane's height if it is the pane's first); none, where its kind draws: a pane of its own
+// below the others, or the price pane (the volume's scale for Volume MA).
+function makeInd(c, at) {
+  const def = IND_DEFS[c.type], pane = at ? at.pane : def.pane === true ? chart.panes().length : 0, add = (type, o) => chart.addSeries(type, o, pane);
+  const scaleId = at ? at.scale : def.pane === 'vol' ? 'vol' : '';
+  const pf = indPf(c), vol = scaleId === 'vol', tags = c.scale?.label !== false && at?.tags !== false, LS = IND_LS(), fold = !!at?.fold;   // (collapsed: its header only)
+  const range = def.range && ((lib) => {   // grow: a value past its range is in view too (Choppiness after a big gap)
+    const [lo, hi] = def.range, r = def.grow ? lib?.()?.priceRange : null;
+    return { priceRange: { minValue: Math.min(lo, r?.minValue ?? lo), maxValue: Math.max(hi, r?.maxValue ?? hi) } };
+  });
+  const ind = { c, color: c.color, plots: [], run: null, vals: [], done: 0, doneSeq: null, label: null, extra: null, fill: null,
+    at: { pane, lib: at?.lib ?? pane, scale: scaleId, k: at?.k ?? 0, ...(fold ? { fold } : {}) } };
+  const order = def.plots.map((_, j) => j).sort((a, b) => (def.plots[a].z || 0) - (def.plots[b].z || 0));   // a histogram under the lines
+  for (const j of order) {
+    if (!indOn(c, def.plots[j].on)) continue;
+    const pl = def.plots[j], st = indStyle(c, j), show = st.show && !c.hidden;
+    // on the price's scale nothing makes room for ADR's levels (stretch) or for a level that is not shown; on a scale of
+    // its own they are all it has to go by
+    const quiet = !pane && !scaleId && (def.stretch === false || (pl.kind === 'level' && !st.show));
+    const base = { priceFormat: pf, priceLineVisible: false, lastValueVisible: tags && pl.price !== false && !vol && !fold, visible: !fold && pl.kind !== 'value' && (pl.kind === 'level' ? !c.hidden : show),
+      ...(scaleId ? { priceScaleId: scaleId } : {}), ...(range ? { autoscaleInfoProvider: range } : quiet ? { autoscaleInfoProvider: () => null } : {}) };
+    const p = { pl, st, show, color: st.color, color2: st.color2, quiet };
+    if (pl.kind === 'hist') {
+      p.s = add(L.HistogramSeries, { ...base, ...(pl.color2 ? {} : { color: indAlpha(st.color, st.opacity) }) });   // (colored bar by bar)
+      p.pt = pl.color2 ? (b, o, prev) => (o[pl.i] == null || !Number.isFinite(o[pl.i]) ? { time: timeOf(b) }
+        : { time: timeOf(b), value: o[pl.i], color: indHistColor(st, o[pl.i], prev?.[pl.i]) }) : (b, o) => valPt(b, o[pl.i]);
+    } else if (pl.kind === 'candle') {   // cumulative delta: each bar from the running total before it to the total after it
+      p.s = add(L.CandlestickSeries, { ...base, upColor: indAlpha(st.color, st.opacity), downColor: indAlpha(st.color2, st.opacity),
+        borderVisible: false, wickVisible: false });
+      p.pt = (b, o) => (o[0] == null || o[1] == null ? { time: timeOf(b) }
+        : { time: timeOf(b), open: o[0], high: Math.max(o[0], o[1]), low: Math.min(o[0], o[1]), close: o[1] });
+    } else {
+      // a step line also on a higher timeframe with Wait for timeframe closes: each bar holds the last closed one's value
+      const steps = pl.kind === 'step' || (pl.kind === 'line' && !!c.tf && c.wait !== false && !!htfOf(c).tf);
+      p.s = add(L.LineSeries, { ...base, color: indAlpha(st.color, st.opacity), lineWidth: st.width, lineStyle: LS[st.dash] ?? LS.solid,
+        crosshairMarkerVisible: false, ...(steps ? { lineType: L.LineType.WithSteps } : {}),
+        ...(pl.kind === 'dots' ? { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: st.width * 0.75, lastValueVisible: false } : {}),
+        ...(pl.kind === 'level' || pl.i == null ? { lineVisible: false, lastValueVisible: false } : {}) });
+      if (pl.kind === 'line') p.steps = steps;
+      if (pl.i == null) p.drawn = true;   // marks and legs: no values of its own (indmore.js draws them)
+      else if (pl.i < 0) { p.lagging = true; p.pt = (b) => ({ time: timeOf(b) }); }   // Ichimoku's lagging close: indLagging
+      else p.pt = (b, v, prev) => (pl.dir == null || v[1] === pl.dir ? valPt(b, v[pl.i])
+        // not drawn there: see-through, as a bar with no value would be joined over; on the bar it ends, at its last level (no jump to the other side's)
+        : pl.kind === 'line' && v[pl.i] != null ? { time: timeOf(b), value: prev?.[1] === pl.dir ? prev[pl.i] : v[pl.i], color: 'rgba(0, 0, 0, 0)' } : { time: timeOf(b) });
+    }
+    if (pl.dir != null && pl.kind === 'line') p.tag = base.lastValueVisible;   // its price on the scale only while it is the side drawn (indDirTags)
+    ind.plots[j] = p;
   }
-  const ind = { c, color, plots, run: null, vals: [], done: 0, doneSeq: null, label: null, extra: null };
-  if ((def.plots || []).some((pl) => pl.kind === 'level') && !LEGACY_PLOTS.has(c.type)) plots[0].s.attachPrimitive(ind.extra = new IndLevelsPrimitive(() => indLevelsState(ind)));
-  if (c.type === 'ichimoku') plots[0].s.attachPrimitive(ind.extra = new IchimokuPrimitive(() => ichimokuState(ind)));
-  if (def.pane === true) {
-    plots[0].s.getPane().setStretchFactor(0.5);   // the price pane is 2: a third of its height each
-    ind.label = new PaneLabelPrimitive(() => ({ parts: indParts(ind), x: labelX(plots[0].s) }));
-    plots[0].s.attachPrimitive(ind.label);
+  ind.plots = ind.plots.filter(Boolean);
+  // what levels and fills hang on: the first plot shown (a hidden series draws nothing of its own)
+  const host = (ind.plots.find((p) => p.show && p.pl.kind !== 'level' && p.pl.kind !== 'value' && !p.drawn) || ind.plots[0]).s;
+  for (const lv of fold ? [] : indLevels(c)) {
+    if (lv.show) host.createPriceLine({ price: lv.value, color: indAlpha(lv.color, lv.opacity), lineWidth: lv.width, lineStyle: LS[lv.dash] ?? LS.dashed, axisLabelVisible: false });
+  }
+  if (!fold && def.fills && indFillState(ind)) host.attachPrimitive(ind.fill = new IndFillPrimitive(() => indFillState(ind)));   // one shown
+  if (!fold && def.plots.some((pl) => pl.kind === 'level')) ind.plots[0].s.attachPrimitive(ind.extra = new IndLevelsPrimitive(() => indLevelsState(ind)));
+  if (!fold && !c.hidden && globalThis.INDMORE && def.plots.some((pl) => pl.i == null)) ind.plots[0].s.attachPrimitive(ind.marks = new globalThis.INDMORE.Turns(() => globalThis.INDMORE.turnsState(ind)));
+  if (!fold && c.type === 'ichimoku') host.attachPrimitive(ind.extra = new IchimokuPrimitive(() => ichimokuState(ind)));
+  if (range) host.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.08 } });
+  if (fold && !at.k) host.priceScale().applyOptions({ textColor: 'rgba(0, 0, 0, 0)' });   // a collapsed pane: no numbers on its axis (its pane goes with it)
+  if (pane > 0) {
+    if (!at || at.h != null) ind.plots[0].s.getPane().setStretchFactor(at ? at.h : IND_PANE_H);   // the price pane is 1
+    ind.label = { update: paneHdQueue };   // its name, values and buttons over the pane (paneHds)
+    ind.plots[0].s.getPane().attachPrimitive(ind.probe = new PaneProbe(paneHdQueue));
   }
   return ind;
 }
-// A pane label steps right of the drawing toolbar where the toolbar reaches down into its pane.
+// A pane's top left: steps right of the drawing toolbar where the toolbar reaches down into it.
 function labelX(series) {
   const bar = $('#draw-bar');
   if (bar.hidden) return 6;
@@ -1007,63 +1600,107 @@ function labelX(series) {
   if (!p || r.bottom < p.top + 4 || r.top > p.top + 18 || r.left > p.left + 60) return 6;
   return Math.max(6, r.right - p.left + 6);
 }
-// Title and values at the crosshair (or the last bar), with each plot's color.
-function indParts(ind) {
-  const v = ind.vals[S.hoverIdx >= 0 && S.hoverIdx < ind.vals.length ? S.hoverIdx : ind.vals.length - 1];
-  const parts = [[indTitle(ind.c), C.dim]];
-  if (!v) return parts;
-  if (ind.c.type === 'cot') {
-    if (S.cot?.error) return [[`COT: ${S.cot.error}`, C.dim]];
-    COT_LINES.forEach(([name, col], k) => parts.push([`${name} ${indFormat(ind.c, v[k])}`, col]));
-  } else if (ind.c.type === 'cvd') parts.push([indFormat(ind.c, v[1]), v[1] >= v[0] ? C.up : C.down]);
-  else if (ind.c.type === 'macd') parts.push([indFormat(ind.c, v[0]), ind.color], [indFormat(ind.c, v[1]), IND_SIGNAL], [indFormat(ind.c, v[2]), v[2] >= 0 ? C.up : C.down]);
-  else if (ind.c.type === 'rsi') parts.push([indFormat(ind.c, v[0]), ind.color], [indFormat(ind.c, v[1]), IND_SIGNAL]);
-  else if (!LEGACY_PLOTS.has(ind.c.type)) parts.push(...indValueParts(ind, v));
-  else parts.push([indFormat(ind.c, v[0]), ind.color]);
-  return parts;
-}
-// Each line's value in its plot's color (a line drawn by two plots, as SuperTrend's up and down, once: in the one drawn).
-function indValueParts(ind, v) {
-  const out = [], seen = new Set();
-  for (const p of ind.plots) {
-    const i = p.pl?.i;
-    if (i == null || i < 0 || seen.has(i) || (p.pl.dir != null && v[1] !== p.pl.dir)) continue;
-    seen.add(i);
-    out.push([indFormat(ind.c, v[i]), p.color]);
+// What indmore.js does for the indicators (marks at turns, the names of level lines, a few words and sizes), called through
+// here alone. While that file did not load, or where one of its functions fails, the chart and every line go on without that
+// part: `or` is said in its place, and the log says why, once.
+const indMoreFailed = new Set();
+function indMore(what, or = null, ...args) {
+  if (!globalThis.INDMORE) return or;
+  try { return globalThis.INDMORE[what](...args); } catch (e) {
+    if (!indMoreFailed.has(what)) { indMoreFailed.add(what); console.error('indmore.js', what, e); }
+    return or;
   }
+}
+// Title and values at the crosshair (or the last bar), each in its plot's color.
+function indParts(ind) {
+  const n = S.hoverIdx >= 0 && S.hoverIdx < ind.vals.length ? S.hoverIdx : ind.vals.length - 1, v = ind.vals[n];
+  if (ind.c.type === 'cot' && S.cot?.error) return [[`COT: ${S.cot.error}`, C.dim]];
+  const parts = [[indTitle(ind.c), C.dim]], why = indMore('why', ind.c.tf ? htfWhy(ind.c) : '', ind, v);
+  if (why) return [...parts, [why, C.dim]];
+  if (!v || ind.c.hidden) return parts;
+  return [...parts, ...indValueParts(ind, v, ind.vals[n - 1])];
+}
+// Each plot's value in its color, the hidden ones left out (a line drawn by two plots, as SuperTrend's up and down,
+// once: in the one drawn). prev: the bar before's, for a histogram colored by rising and falling. named: each with its
+// line's name too ([value, color, name]).
+function indValueParts(ind, v, prev, named = false) {
+  const out = [], seen = new Set(), cot = ind.c.type === 'cot';
+  for (const p of ind.plots) {
+    const pl = p.pl, i = pl?.i;
+    if (i == null || i < 0 || !p.show || seen.has(i) || (pl.dir != null && v[1] !== pl.dir) || (pl.legend === false && !named)) continue;
+    seen.add(i);
+    if (pl.text) { out.push(named ? [pl.text, p.color, ''] : [pl.text, p.color]); continue; }   // a state in words (squeeze on)
+    const col = pl.kind === 'candle' ? (v[1] >= v[0] ? p.color : p.color2) : pl.kind === 'hist' && pl.color2 ? indHistColor(p.st, v[i], prev?.[i], false) : p.color;
+    const text = `${indFormat(ind.c, v[i], pl)}${pl.tail?.(v, ind.c) || ''}`;
+    out.push(named ? [text, col, indPlotLabel(IND_DEFS[ind.c.type], pl)] : [`${cot || pl.kind === 'value' ? `${pl.label} ` : ''}${text}`, col]);
+  }
+  const away = named ? '' : indMore('awayNote', '', ind);
+  if (away) out.push([away, C.dim]);
   return out;
 }
 function indFull(ind) {
-  const run = indRunner(ind.c, isTime() && S.spec.endsWith('s')), n = S.bars.length, vals = new Array(n);
-  for (let i = 0; i < n; i++) vals[i] = run.step(S.bars[i], i < n - 1);
+  const n = S.bars.length;
+  let run = null, vals;
+  const tf = ind.c.tf ? htfOf(ind.c) : { tf: null };
+  if (tf.tf) vals = htfFull(ind);   // on a higher timeframe's bars (below)
+  else if (tf.why) {   // one below the chart's: nothing drawn, its legend says why
+    ind.htf = null;
+    run = { step: () => IND_NONE };
+    vals = new Array(n).fill(IND_NONE);
+  } else {
+    ind.htf = null;
+    run = indRunner(ind.c, isTime() && S.spec.endsWith('s'));
+    vals = new Array(n);
+    for (let i = 0; i < n; i++) vals[i] = run.step(S.bars[i], i < n - 1);
+  }
   Object.assign(ind, { run, vals, done: Math.max(n - 1, 0), doneSeq: n > 1 ? S.bars[n - 2].seq : null });
+  const steps = ind.c.wait !== false && !!tf.tf;   // (the chart's timeframe changed since its lines were made)
+  for (const p of ind.plots) if (p.steps != null && p.steps !== steps) { p.steps = steps; p.s.applyOptions({ lineType: steps ? L.LineType.WithSteps : L.LineType.Simple }); }
   if (IND_DEFS[ind.c.type].window) indWindow(ind);
-  else for (const p of ind.plots) p.s.setData(p.lagging ? indLagging(ind) : S.bars.map((b, i) => p.pt(b, vals[i])));
+  else for (const p of ind.plots) if (!p.drawn) p.s.setData(p.lagging ? indLagging(ind) : S.bars.map((b, i) => p.pt(b, vals[i], vals[i - 1])));
+  indMore('dirTags', null, ind);
   ind.label?.update();
   ind.extra?.update();
+  ind.fill?.update();
+  ind.marks?.update();
 }
-// Ichimoku's lagging line: each bar's close drawn displacement - 1 bars back.
+// Ichimoku's lagging line: each bar's close drawn displacement - 1 bars back (none on a higher timeframe: its bars are
+// that timeframe's, which the chart's bars don't count).
 function indLagging(ind) {
+  if (ind.htf) return [];
   const n = S.bars.length, shift = Math.max(0, ind.c.disp - 1);
   return S.bars.map((b, i) => (i + shift < n ? { time: timeOf(b), value: S.bars[i + shift].c } : { time: timeOf(b) }));
 }
-// The regression channel: the line through the last bars as the last one has it (none before them).
+// The regression channel: the line through the last bars as the last one has it (none before them). On a higher
+// timeframe its points are that timeframe's bars, each at the chart bar that ends with it (htfPositions).
 function indWindow(ind) {
   const n = S.bars.length, o = ind.vals[n - 1];
   if (!o || o[0] == null) { for (const p of ind.plots) p.s.setData([]); return; }
   const [end, , , slope, band, m] = o;
+  if (ind.htf?.eng) {
+    // its last point: the last closed bar of that timeframe, or (Wait off) the forming one, at the last chart bar
+    const pos = htfPositions(ind), last = ind.htf.eng.partial ? pos[n - 1] : ind.htf.eng.k - 1, first = last - (m - 1), pts = [[], [], []];
+    S.bars.forEach((b, j) => {
+      if (pos[j] == null || pos[j] < first - 1e-9 || pos[j] > last + 1e-9) return;
+      const mid = end - slope * (last - pos[j]);
+      [mid, mid + band, mid - band].forEach((v, k) => pts[k].push({ time: timeOf(b), value: v }));
+    });
+    ind.plots.forEach((p, k) => p.s.setData(pts[k]));
+    return;
+  }
   ind.plots.forEach((p, k) => p.s.setData(S.bars.slice(n - m).map((b, j) => {
     const mid = end - slope * (m - 1 - j);
     return { time: timeOf(b), value: k === 0 ? mid : k === 1 ? mid + band : mid - band };
   })));
 }
 // Levels (pivots): a segment for each run of bars with the same level, from half a bar before the first to half a bar
-// after the last, and the latest one's name and price at its right end.
+// after the last, and in front of everything the latest one's name and price at its right end (indmore.js indNamesDraw).
 class IndLevelsPrimitive {
   constructor(getState) {
     this.getState = getState;
     this.p = null;
-    this.views = [{ zOrder: () => 'normal', renderer: () => (this.p ? { draw: (t) => t.useMediaCoordinateSpace((sc) => this.draw(sc.context)) } : null) }];
+    this.views = [{ zOrder: () => 'normal', renderer: () => (this.p ? { draw: (t) => t.useMediaCoordinateSpace((sc) => this.draw(sc.context, sc.mediaSize)) } : null) },
+      { zOrder: () => 'top', renderer: () => (this.p && this.getState()?.levels?.length ? { draw: (t) => t.useMediaCoordinateSpace((sc) => indMore('names', null, sc.context, sc.mediaSize, this.getState().id)) } : null) }];
   }
   draw(ctx) {
     const st = this.getState();
@@ -1072,11 +1709,10 @@ class IndLevelsPrimitive {
     if (!r) return;
     const half = ts.options().barSpacing / 2, i0 = Math.max(0, Math.floor(r.from) - 1), i1 = Math.min(n - 1, Math.ceil(r.to) + 1);
     ctx.save();
-    ctx.font = '10px system-ui, sans-serif';
-    ctx.textBaseline = 'bottom';
     for (const lv of st.levels) {
-      ctx.strokeStyle = ctx.fillStyle = lv.color;
+      ctx.strokeStyle = lv.color;
       ctx.lineWidth = lv.width;
+      ctx.setLineDash(lv.dash === 'dashed' ? [4 * lv.width, 3 * lv.width] : lv.dash === 'dotted' ? [lv.width, 2 * lv.width] : []);
       let j = i0;
       while (j <= i1) {
         const v = st.vals[j]?.[lv.i];
@@ -1086,7 +1722,6 @@ class IndLevelsPrimitive {
         if (y != null) {
           const x0 = ts.logicalToCoordinate(j) - half, x1 = ts.logicalToCoordinate(k) + half, yy = Math.round(y) + (lv.width % 2 ? 0.5 : 0);
           ctx.beginPath(); ctx.moveTo(x0, yy); ctx.lineTo(x1, yy); ctx.stroke();
-          if (k === n - 1) ctx.fillText(`${lv.label} ${st.fmt(v)}`, x1 + 4, yy - 1);
         }
         j = k + 1;
       }
@@ -1099,12 +1734,75 @@ class IndLevelsPrimitive {
   update() { if (this.p) this.p.requestUpdate(); }
 }
 function indLevelsState(ind) {
-  const def = IND_DEFS[ind.c.type];
-  return { vals: ind.vals, fmt: (v) => indFormat(ind.c, v),
-    levels: ind.plots.filter((p) => p.pl?.kind === 'level').map((p) => ({ i: p.pl.i, color: p.color, width: p.pl.width || 1, label: def.lines[p.pl.i][1] })) };
+  const def = IND_DEFS[ind.c.type], last = ind.vals[ind.vals.length - 1], tf = def.tfs && ind.c.tf !== def.tfs[0] ? ` ${ind.c.tf}` : '';   // ADR's of a week or a month say so
+  return { id: ind.c.id, vals: ind.vals, fmt: (v) => indFormat(ind.c, v),
+    levels: ind.plots.filter((p) => p.pl?.kind === 'level' && p.show).map((p) => ({ i: p.pl.i, color: indAlpha(p.color, p.st.opacity), width: p.st.width,
+      dash: p.st.dash, label: def.lines[p.pl.i][1] + tf, note: def.note?.(last, p.pl.i) || '' })) };
+}
+// The fills under an indicator's plots (TradingView's): between its highest and lowest level shown, across the pane
+// (RSI's 70 to 30), or between two of its lines bar by bar (Bollinger's upper and lower band).
+class IndFillPrimitive extends IndLevelsPrimitive {
+  constructor(getState) {
+    super(getState);
+    this.views[0].zOrder = () => 'bottom';
+  }
+  draw(ctx, size) {
+    const st = this.getState();
+    if (!st || !this.p) return;
+    const Y = (v) => (v == null || !Number.isFinite(v) ? null : this.p.series.priceToCoordinate(v));
+    ctx.save();
+    for (const f of st.fills) {
+      ctx.fillStyle = f.color;
+      if (f.kind === 'levels') {
+        const y0 = Y(f.hi), y1 = Y(f.lo);
+        if (y0 != null && y1 != null) ctx.fillRect(0, Math.min(y0, y1), size.width, Math.abs(y1 - y0));
+        continue;
+      }
+      const ts = chart.timeScale(), r = ts.getVisibleLogicalRange(), n = st.vals.length;
+      if (!r || !n) continue;
+      const i0 = Math.max(0, Math.floor(r.from) - 1), i1 = Math.min(n - 1, Math.ceil(r.to) + 1);
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) {
+          ctx.beginPath();
+          run.forEach(([x, ya], k) => (k ? ctx.lineTo(x, ya) : ctx.moveTo(x, ya)));
+          for (let k = run.length - 1; k >= 0; k--) ctx.lineTo(run[k][0], run[k][2]);
+          ctx.closePath();
+          ctx.fill();
+        }
+        run = [];
+      };
+      let was = null;   // the bar before (side: a fill only where a is above b, 1, or below it, -1; it ends where they cross)
+      for (let j = i0; j <= i1; j++) {
+        const x = ts.logicalToCoordinate(j), ya = Y(st.vals[j]?.[f.a]), yb = Y(st.vals[j]?.[f.b]);
+        if (x == null || ya == null || yb == null) { flush(); was = null; continue; }
+        if (f.side) {
+          const d = (yb - ya) * f.side;
+          if (was && was.d * d < 0) { const k = was.d / (was.d - d), y = was.ya + (ya - was.ya) * k; run.push([was.x + (x - was.x) * k, y, y]); }
+          was = { x, ya, d };
+          if (d <= 0) { flush(); continue; }
+        }
+        run.push([x, ya, yb]);
+      }
+      flush();
+    }
+    ctx.restore();
+  }
+}
+function indFillState(ind) {
+  const def = IND_DEFS[ind.c.type], shown = indLevels(ind.c).filter((lv) => lv.show).map((lv) => lv.value), fills = [];
+  def.fills.forEach((f, k) => {
+    const st = indFillStyle(ind.c, k);
+    const side = { above: 1, below: -1 }[f.kind];
+    if (!st.show || (f.kind !== 'levels' && f.kind !== 'plots' && !side) || !indOn(ind.c, f.on)) return;
+    const color = indAlpha(indColor(st.color, ind.c.color || '#ffffff'), st.opacity);
+    if (f.kind === 'plots' || side) fills.push({ kind: 'plots', a: f.a, b: f.b, ...(side ? { side } : {}), color });
+    else if (shown.length > 1) fills.push({ kind: 'levels', hi: Math.max(...shown), lo: Math.min(...shown), color });
+  });
+  return fills.length ? { vals: ind.vals, fills } : null;
 }
 // The Ichimoku cloud between Span A and Span B, displacement - 1 bars ahead of where they were made (past the last bar
-// too), green where A is above, red below; and the spans' lines out there.
+// too), in its fill colors: Span A above, Span B above; and the spans' lines out there.
 class IchimokuPrimitive extends IndLevelsPrimitive {
   draw(ctx) {
     const st = this.getState();
@@ -1115,36 +1813,51 @@ class IchimokuPrimitive extends IndLevelsPrimitive {
     const Y = (v) => (v == null ? null : this.p.series.priceToCoordinate(v)), X = (j) => ts.logicalToCoordinate(j + sh);
     ctx.save();
     for (let j = j0; j < j1; j++) {
-      const a0 = st.vals[j]?.[4], b0 = st.vals[j]?.[5], a1 = st.vals[j + 1]?.[4], b1 = st.vals[j + 1]?.[5];
+      const { ia = 4, ib = 5 } = st, a0 = st.vals[j]?.[ia], b0 = st.vals[j]?.[ib], a1 = st.vals[j + 1]?.[ia], b1 = st.vals[j + 1]?.[ib];
       if (a0 == null || b0 == null || a1 == null || b1 == null) continue;
       const x0 = X(j), x1 = X(j + 1), ya0 = Y(a0), yb0 = Y(b0), ya1 = Y(a1), yb1 = Y(b1);
       if ([x0, x1, ya0, yb0, ya1, yb1].some((x) => x == null)) continue;
-      ctx.fillStyle = a0 + a1 >= b0 + b1 ? 'rgba(67, 160, 71, 0.18)' : 'rgba(239, 83, 80, 0.18)';
-      ctx.beginPath(); ctx.moveTo(x0, ya0); ctx.lineTo(x1, ya1); ctx.lineTo(x1, yb1); ctx.lineTo(x0, yb0); ctx.closePath(); ctx.fill();
+      const fill = a0 + a1 >= b0 + b1 ? st.up : st.down;
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.beginPath(); ctx.moveTo(x0, ya0); ctx.lineTo(x1, ya1); ctx.lineTo(x1, yb1); ctx.lineTo(x0, yb0); ctx.closePath(); ctx.fill();
+      }
       if (j + 1 + sh > n - 1) {   // past the last bar: the spans' own lines (the series stop at it)
-        ctx.lineWidth = 1;
-        for (const [ya, yb, c] of [[ya0, ya1, st.colorA], [yb0, yb1, st.colorB]]) { ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(x0, ya); ctx.lineTo(x1, yb); ctx.stroke(); }
+        for (const [ya, yb, ln] of [[ya0, ya1, st.lineA], [yb0, yb1, st.lineB]]) {
+          if (!ln) continue;
+          ctx.lineWidth = ln.width;
+          ctx.strokeStyle = ln.color;
+          ctx.beginPath(); ctx.moveTo(x0, ya); ctx.lineTo(x1, yb); ctx.stroke();
+        }
       }
     }
     ctx.restore();
   }
 }
 function ichimokuState(ind) {
-  return { vals: ind.vals, shift: Math.max(0, ind.c.disp - 1), colorA: ind.plots[2]?.color, colorB: ind.plots[3]?.color };
+  const fill = (k) => { const st = indFillStyle(ind.c, k); return st.show ? `rgba(${hexRgb(indColor(st.color, ind.c.color)).join(', ')}, ${st.opacity / 100})` : null; };
+  const line = (j) => { const p = ind.plots[j]; return p?.show ? { color: indAlpha(p.color, p.st.opacity), width: p.st.width } : null; };
+  // on a higher timeframe: the cloud between the spans as each bar shows them, not drawn ahead (its bars are that
+  // timeframe's); else between the spans made at each bar, displacement - 1 bars ahead
+  const htf = !!ind.htf;
+  return { vals: ind.vals, shift: htf ? 0 : Math.max(0, ind.c.disp - 1), ia: htf ? 2 : 4, ib: htf ? 3 : 5, up: fill(0), down: fill(1), lineA: line(2), lineB: line(3) };
 }
 // New and forming bars only: closed bars step the runner on, the forming bar is a step that is not kept.
 function indLive(ind) {
   const n = S.bars.length;
-  if (ind.done > n - 1 || (ind.done > 0 && S.bars[ind.done - 1].seq !== ind.doneSeq)) { indFull(ind); return; }
-  const win = IND_DEFS[ind.c.type].window, closed = ind.done < n - 1;
+  if (ind.done > n - 1 || (ind.done > 0 && S.bars[ind.done - 1].seq !== ind.doneSeq) || ((ind.c.tf || ind.htf) && htfStale(ind))) { indFull(ind); return; }
+  const win = IND_DEFS[ind.c.type].window, closed = ind.done < n - 1, step = ind.htf ? htfStep(ind) : (i) => ind.run.step(S.bars[i], i < n - 1);
   for (let i = ind.done; i < n; i++) {
-    const v = ind.vals[i] = ind.run.step(S.bars[i], i < n - 1);
-    if (!win) for (const p of ind.plots) if (!p.lagging) p.s.update(p.pt(S.bars[i], v));
+    const v = ind.vals[i] = step(i);
+    if (!win) for (const p of ind.plots) if (!p.lagging && !p.drawn) p.s.update(p.pt(S.bars[i], v, ind.vals[i - 1]));
   }
   ind.vals.length = n;
   if (win) indWindow(ind);
+  indMore('dirTags', null, ind);
   for (const p of ind.plots) if (p.lagging && closed) p.s.setData(indLagging(ind));   // as bars close
   ind.extra?.update();
+  ind.fill?.update();
+  ind.marks?.update();
   ind.done = Math.max(n - 1, 0);
   ind.doneSeq = n > 1 ? S.bars[n - 2].seq : null;
   ind.label?.update();
@@ -1152,15 +1865,309 @@ function indLive(ind) {
 function indsUpdate(full = false) {
   if (S.indDirty) { full = true; S.indDirty = false; }
   for (const ind of S.inds) {
-    if (full || !ind.run) { indFull(ind); continue; }
+    if (full || !(ind.run || ind.htf)) { indFull(ind); continue; }
     try { indLive(ind); } catch (e) { console.warn('indicator update', e); indFull(ind); }
   }
+  if (full) indMore('room');
+  htfWake();
+  paneHdQueue();
 }
-// Removes every indicator's series (their panes go with them) and builds them again from S.indCfg.
+chart.timeScale().subscribeVisibleLogicalRangeChange(() => indMore('away'));   // (a ZigZag with no turn in view says so)
+
+// ---- higher timeframes, as TradingView's Timeframe input: a copy with one (its record's tf) is worked out on that
+// timeframe's bars as the app builds them for its chart (this chart's symbol and session, RTH or not, with the
+// exchange's holidays and early closes), through a subscription of their own (history, then live), older ones from
+// /api/older as far back as the chart's bars need; and shown on the chart's bars by ta.js' IndHtf, each chart bar
+// seeing the bars of that timeframe closed by its own close (Wait for timeframe closes off: the forming one too, from
+// the chart's own bars, or where they don't divide that timeframe from finer bars that do: htfFine). One set per
+// timeframe for every copy on it. In bar replay only those opened before the replay clock count. On a free-data chart
+// the bars of that timeframe come as its chart's do (htfExtLoad: the source's, polled), and close on its exchange's
+// clock (extClose).
+S.htf = {};   // timeframe -> {key, id, ws, bars, ends (when each closes), rev (one more when bars a copy used change), more, busy, error}
+const HTF_WARM = 300;   // that timeframe's bars wanted before the chart's first bar, so its values there are settled
+const htfOwnId = (id) => id >= 5e6 && id < 6e6;   // the subscriptions' ids (the opening range's are 3e6 on, compare lines' 1e6)
+let htfSeq = 0, htfTimer = 0, htfTimerAt = 0;
+const htfKind = () => (/^\d+[smhDWM]$/.test(S.spec) ? 'time' : 'bars');   // from the spec: the history may be on its way
+// A copy's timeframe on this chart ({tf: null}: the chart's bars; why: one it can't be worked out on here). A free-data
+// chart takes one its source builds a chart of (minutes and hours up to a day, days, weeks, months; FRED and EIA: 1D,
+// 1W, 1M).
+function htfOf(c) {
+  const o = indTfOf(c, S.spec, htfKind());
+  if (!o.tf) return o;
+  if (S.ext) return specOk(o.tf) ? o : { tf: null, why: `${c.tf}: ${S.symbol}'s data has no ${c.tf} bars (${(S.ext.specs || EXT_SPECS[extSource(S.symbol)]).join(', ')})` };
+  if (!S.instruments[S.symbol]) return { tf: null, why: `${c.tf}: a higher timeframe needs this chart's bars` };
+  return o;
+}
+const htfOn = (ind) => !!htfOf(ind.c).tf;
+// Whether this chart's bars divide tf: each close of tf is a chart bar's close (5m bars and 1h; any intraday bars and a
+// day or longer, as the day's close ends them; 1D bars and a week). Not on tick, volume, range or Renko charts.
+function htfDivides(tf) {
+  if (htfKind() !== 'time') return false;
+  const cal = /^(\d+)([DWM])$/, a = cal.exec(S.spec), b = cal.exec(tf);
+  if (!a) return b ? true : taTfSec(tf) % taTfSec(S.spec) === 0;
+  if (!b) return false;
+  const [n, u] = [Number(a[1]), a[2]], [m, v] = [Number(b[1]), b[2]];
+  if (u === 'D') return n === 1 || (v === 'D' && m % n === 0);
+  return u === v && m % n === 0;   // weeks into weeks, months into months
+}
+// The finer bars a Wait-off copy on tf builds its forming bar from where this chart's bars don't divide tf (ta.js
+// IndHtf's m), so its value is exact: minutes from the stored 1-minute bars, the longest that divides both (1m for 5m
+// on a 2m chart, 3m for 45m on a 6m chart), days for a week or a month on a 2D or 1W chart. None where the chart's bars
+// divide it, on a free-data chart (no 1-minute bars here) or where the chart's bars don't end on a minute (seconds,
+// ticks, volume, range, Renko).
+function htfFine(tf) {
+  if (!tf || S.ext || !S.instruments[S.symbol] || htfKind() !== 'time' || htfDivides(tf)) return null;
+  if (/^\d+[DWM]$/.test(S.spec)) {
+    const u = S.spec.slice(-1);
+    return u === tf.slice(-1) && u !== 'D' ? `1${u}` : '1D';   // (2W into 3W: weeks; else days)
+  }
+  if (/[DWM]$/.test(tf) || S.spec.endsWith('s')) return null;
+  const gcd = (x, y) => (y ? gcd(y, x % y) : x), g = gcd(taTfSec(S.spec), taTfSec(tf)) / 60;
+  return g % 60 === 0 ? `${g / 60}h` : `${g}m`;
+}
+// Said in a Wait-off copy's legend row and pane header (their tooltip) where its forming bar is an estimate: the
+// chart's bars don't divide its timeframe and there are no finer bars to build it from.
+function htfNote(c) {
+  const tf = c?.tf && c.wait === false ? htfOf(c).tf : null;
+  if (!tf || htfDivides(tf) || htfFine(tf)) return '';
+  const est = `so a chart bar that spans a ${tf} close counts in the next ${tf} bar: the forming bar's value is an estimate (each closed bar's is exact).`;
+  if (htfKind() !== 'time') return `With Wait for timeframe closes off, the forming ${tf} bar is built from this chart's ${specWords(S.spec)}, which close at any time, ${est}`;
+  const why = S.ext ? `there are no 1-minute bars of ${S.symbol} here` : 'its seconds bars don\'t end on a minute';
+  return `With Wait for timeframe closes off, the forming ${tf} bar is built from this chart's ${specWords(S.spec)}, which don't divide ${tf}, and ${why}, ${est}`;
+}
+// What the copies need: the timeframes they are on, and the finer bars of a Wait-off one (fine: how far before the
+// chart's first bar they must reach, its timeframe's length: the bar that holds that first bar from its open).
+function htfWant() {
+  const want = new Map();
+  for (const c of S.indCfg) {
+    const tf = c.tf && htfOf(c).tf;
+    if (!tf) continue;
+    if (!want.has(tf) || want.get(tf).fine) want.set(tf, { fine: 0 });
+    const f = c.wait === false ? htfFine(tf) : null;
+    if (f && !(want.has(f) && !want.get(f).fine)) want.set(f, { fine: Math.max(want.get(f)?.fine || 0, taTfSec(tf) * 1000) });
+  }
+  return want;
+}
+// The subscriptions the copies need, made, kept or dropped: another symbol or session asks anew; a new connection asks
+// again, the bars kept until its history comes. On a free-data chart each is polled (htfExtLoad).
+const htfKey = (tf) => `${S.ext ? 'ext|' : ''}${S.symbol}|${S.rth ? 1 : 0}|${tf}`;
+function htfFeed() {
+  const want = htfWant(), open = S.ws?.readyState === 1;
+  for (const [tf, x] of Object.entries(S.htf)) {
+    if (want.has(tf) && x.key === htfKey(tf)) { x.fine = want.get(tf).fine; continue; }
+    if (x.id && x.ws === S.ws && open) send({ op: 'unsub', id: x.id });
+    clearTimeout(x.poll);
+    x.stop?.abort();
+    delete S.htf[tf];
+  }
+  for (const [tf, w] of want) {
+    let x = S.htf[tf];
+    if (!x) x = S.htf[tf] = { key: htfKey(tf), id: 0, ws: null, bars: [], ends: [], rev: 0, more: !S.ext, busy: false, error: '', fine: w.fine };
+    if (S.ext) { if (!x.asked) { x.asked = true; htfExtLoad(tf, x); } continue; }
+    if (open && (x.ws !== S.ws || !x.id)) {
+      if (x.id && x.ws === S.ws) send({ op: 'unsub', id: x.id });
+      Object.assign(x, { id: 5e6 + ++htfSeq, ws: S.ws });
+      send({ op: 'sub', id: x.id, symbol: S.symbol, spec: tf, rth: S.rth });
+    }
+  }
+}
+// A free-data chart's bars of that timeframe, as a chart of it has them (/api/ext/bars, the same source), then polled
+// as that chart polls: the last bar again and any newer (one a copy took as closed changed: all worked out again).
+async function htfExtLoad(tf, x, poll = false) {
+  const stop = x.stop = new AbortController(), key = x.key, mine = () => S.htf[tf] === x && x.key === key && htfKey(tf) === key;
+  try {
+    const d = await api('GET', `/api/ext/bars?symbol=${encodeURIComponent(S.symbol)}&spec=${encodeURIComponent(tf)}&rth=${S.rth ? 1 : 0}`, null,
+      { timeout: EXT_WAIT_MS, signal: stop.signal });
+    if (!mine()) return;
+    if (d.spec !== tf || !d.bars?.length) throw new Error(`no ${tf} bars from ${d.source || 'its source'}`);
+    const bars = d.bars.map(htfBar);
+    if (!poll || !x.bars.length) { Object.assign(x, { bars, ends: [], error: '' }); htfRedraw(x, true); }
+    else htfBars({ id: x.id, bars: bars.filter((b) => b.t >= x.bars.at(-1).t) }, x);
+  } catch (e) {
+    if (!mine() || e.name === 'AbortError') return;
+    if (!x.bars.length && x.error !== e.message) { x.error = e.message; indsUpdate(true); legend(S.lastBar); }
+  }
+  if (mine()) x.poll = setTimeout(() => htfExtLoad(tf, x, true), x.bars.length ? extEvery(tf) : EXT_RETRY_MS);
+}
+const htfById = (id) => Object.values(S.htf).find((x) => x.id === id);
+const htfBar = ({ t, o, h, l, c, v, d, nd }) => ({ t, o, h, l, c, v, d, ...(nd ? { nd } : {}) });   // (nd: no trade of it has a known side: Delta blank)
+// The copies using x: on its timeframe, or building their forming bar from it.
+const htfUsers = (x) => S.inds.filter((ind) => ind && (S.htf[htfOf(ind.c).tf] === x || ind.htf?.fine?.x === x));
+// Its copies drawn again: all of them (bars they used changed), else the last chart bar's (a bar of that timeframe opened).
+function htfRedraw(x, full) {
+  if (full) x.rev += 1;
+  clearTimeout(x.frame);
+  x.frame = setTimeout(() => {   // the server's batches come every 150 ms; the chart's own update draws them too
+    x.frame = 0;
+    if (htfUsers(x).length) { indsUpdate(); if (full) indMore('room'); legend(S.lastBar); }
+  }, full ? 0 : 150);
+}
+function htfHistory(m) {
+  if (!htfOwnId(m.id)) return false;
+  const x = htfById(m.id);
+  if (!x) return true;   // an old one's answer: nobody's
+  Object.assign(x, { bars: m.bars.map(htfBar), ends: [], more: true, error: '' });
+  htfRedraw(x, true);
+  htfOlder(x);
+  return true;
+}
+function htfBars(m, ext = null) {
+  if (!ext && !htfOwnId(m.id)) return false;
+  const x = ext || htfById(m.id);
+  if (!x) return true;
+  // the bars a copy took as closed (on this timeframe), or as finer bars kept (IndHtf's mi)
+  const a = x.bars, used = Math.max(0, ...S.inds.map((ind) => (ind?.htf?.x === x ? ind.htf.eng.k : ind?.htf?.fine?.x === x ? ind.htf.eng.mi : 0)));
+  let full = false, grew = false;
+  for (const raw of m.bars) {
+    const b = htfBar(raw), last = a.at(-1);
+    if (!last || b.t > last.t) { a.push(b); grew = true; continue; }
+    let i = a.length - 1;
+    while (i > 0 && a[i].t > b.t) i--;
+    if (a[i].t !== b.t) continue;
+    if (ext && JSON.stringify(a[i]) === JSON.stringify(b)) continue;   // (a poll: the same bar again)
+    a[i] = b;
+    x.ends.length = Math.min(x.ends.length, i);
+    if (i < used) full = true;   // one a copy took as closed: worked out again
+  }
+  if (a.length > 60_000) { a.splice(0, a.length - 50_000); x.ends = []; full = true; }
+  if (full || grew || (ext && m.bars.length)) htfRedraw(x, full);
+  return true;
+}
+function htfReload(id) {
+  if (!htfOwnId(id)) return false;
+  const x = htfById(id);
+  if (x) { x.id = 0; htfFeed(); }   // asked again (a gap fill): its history comes anew
+  return true;
+}
+function htfError(m) {
+  const x = htfById(m.id);
+  if (!x) return htfOwnId(m.id);
+  x.error = m.message;
+  indsUpdate(true);
+  legend(S.lastBar);
+  return true;
+}
+// Older bars of that timeframe, until HTF_WARM of them come before the chart's first bar (finer bars: until they reach
+// back to the open of the bar of the copies' timeframe that holds it), or there are none older.
+async function htfOlder(x) {
+  if (x.busy || !x.more || !x.bars.length || !S.bars.length) return;
+  const before = () => { let k = 0; while (k < x.bars.length && x.bars[k].t < S.bars[0].t) k++; return k; };
+  const enough = () => (x.fine ? x.bars[0].t <= S.bars[0].t - x.fine : before() >= HTF_WARM);
+  if (enough()) return;
+  x.busy = true;
+  const tf = Object.keys(S.htf).find((k) => S.htf[k] === x), key = x.key;
+  let added = false;
+  try {
+    for (let n = 0; n < 12 && S.htf[tf] === x && x.key === key && x.more && S.bars.length && !enough(); n++) {
+      const top = x.bars[0].t, q = new URLSearchParams({ symbol: S.symbol, spec: tf, before: top, count: 2000, rth: S.rth, have: x.bars.length });
+      const d = await api('GET', `/api/older?${q}`, undefined, { timeout: 60_000 });
+      if (S.htf[tf] !== x || x.key !== key || x.bars[0]?.t !== top) return;   // its history came again meanwhile
+      const add = d.bars.filter((b) => b.t < top).map(htfBar);
+      if (add.length) { x.bars = [...add, ...x.bars]; x.ends = []; added = true; }
+      if (!add.length || !d.more || d.fetching) { x.more = !!d.more && !!add.length; break; }
+    }
+  } catch (e) { console.warn('higher timeframe: older bars', e); } finally { x.busy = false; }
+  if (added && S.htf[tf] === x) htfRedraw(x, true);
+}
+// When each of its bars closes (ta.js IndHtf's hEnd), worked out once a bar: barCloseMs on that timeframe, on this
+// chart's session (16:00 CT, the RTH close, a halt or early close); on a free-data chart its exchange's (extClose).
+function htfEnds(x, tf) {
+  for (let i = x.ends.length; i < x.bars.length; i++) x.ends[i] = S.ext ? extClose(x.bars[i], tf) : barCloseMs(x.bars[i], tf);
+  return x.ends;
+}
+// When chart bar i is complete: a time bar's close (barCloseMs: its length, cut at the day's close; a free-data chart's
+// on its exchange's clock), a tick, volume, range or Renko bar's when the next one opens, or its own session's close when
+// that comes first (they start anew with each session: Friday's last one is over at 16:00 CT, not as Sunday opens; bar
+// replay's e where its hours end first).
+function htfChartEnd(i) {
+  const b = S.bars[i], n = S.bars.length;
+  if (isTime()) return S.ext ? extClose(b, S.spec) : barCloseMs(b);
+  return Math.min(b.e ?? Infinity, barCloseMs(b, '1D'), i < n - 1 ? S.bars[i + 1].t : Infinity);
+}
+// The higher timeframe's bars a copy may see now, and the finer ones its forming bar is built from (m: none, or its
+// timeframe doesn't need them): in bar replay those opened before its clock, and the clock as now.
+function htfData(ind) {
+  const tf = htfOf(ind.c).tf, was = S.htf[tf], f = ind.c.wait === false ? htfFine(tf) : null;
+  // asked for as the chart's bars come (another symbol or session, a new connection, a tab or template with it)
+  if (!was || was.key !== htfKey(tf) || (!S.ext && S.ws?.readyState === 1 && was.ws !== S.ws) || (f && S.htf[f]?.key !== htfKey(f))) htfFeed();
+  const x = S.htf[tf], y = f ? S.htf[f] : null;
+  if (!x) return null;
+  const ends = htfEnds(x, tf), r = S.replay, opened = (a) => { let k = a.length; while (k > 0 && a[k - 1].t >= r.at) k--; return k; };
+  if (!r) return { x, h: x.bars, hEnd: ends, now: Date.now(), y, m: y?.bars || null };
+  const k = opened(x.bars);
+  return { x, h: x.bars.slice(0, k), hEnd: ends.slice(0, k), now: r.at, y, m: y ? y.bars.slice(0, opened(y.bars)) : null };
+}
+function htfFull(ind) {
+  const d = htfData(ind), n = S.bars.length, tf = htfOf(ind.c).tf;
+  if (!d) { ind.htf = { x: null, eng: null, rev: -1, tf }; return new Array(n).fill(IND_NONE); }
+  if (d.x.more && !d.x.busy) htfOlder(d.x);   // the chart's bars reach further back (scrolled, a replay): older ones too
+  if (d.y?.more && !d.y.busy) htfOlder(d.y);
+  const eng = new IndHtf(() => indRunner(ind.c, false, specSeconds(tf) * 1000), ind.c.wait !== false), vals = new Array(n);
+  eng.trades = !isTime();
+  if (IND_DEFS[ind.c.type].tfs) Object.assign(eng, { part: S.replay ? 'open' : 'live', own: !!S.ext, hours: extHours(tf) });   // ADR: also on a day the chart's bars start inside of
+  for (let i = 0; i < n; i++) vals[i] = eng.at(S.bars[i], htfChartEnd(i), d.h, d.hEnd, i < n - 1, d.now, d.m);
+  ind.htf = { x: d.x, eng, rev: d.x.rev, tf, at: S.replay ? S.replay.at : null, fine: d.y ? { x: d.y, rev: d.y.rev } : null };
+  return vals;
+}
+// Worked out again in full: its bars came again or older ones in front (rev), another of that timeframe, a replay jump;
+// the finer bars likewise.
+function htfStale(ind) {
+  if (!ind.htf) return htfOn(ind);
+  const x = S.htf[ind.htf.tf], f = ind.c.wait === false ? htfFine(ind.htf.tf) : null, y = f ? S.htf[f] : null, was = ind.htf.fine;
+  return !htfOn(ind) || htfOf(ind.c).tf !== ind.htf.tf || ind.htf.x !== x || !x || ind.htf.rev !== x.rev || (S.replay ? S.replay.at < (ind.htf.at ?? Infinity) : ind.htf.at != null)
+    || (was?.x || null) !== y || (!!y && was.rev !== y.rev);
+}
+// Chart bar i's values, the bars from the last update on (indLive).
+function htfStep(ind) {
+  const d = htfData(ind), n = S.bars.length;
+  if (S.replay) ind.htf.at = S.replay.at;
+  return (i) => ind.htf.eng.at(S.bars[i], htfChartEnd(i), d.h, d.hEnd, i < n - 1, d.now, d.m);
+}
+// The chart drawn again when the next bar of a timeframe a copy is on closes inside the forming chart bar (no trade
+// may come: a session's close, a quiet market), so it shows that bar then.
+function htfWake() {
+  if (S.replay || !S.bars.length) return;
+  const n = S.bars.length, end = htfChartEnd(n - 1), now = Date.now();
+  let at = Infinity;
+  for (const ind of S.inds) {
+    const x = ind?.htf?.x, k = ind?.htf?.eng?.k;
+    if (!x || k == null || k >= x.bars.length) continue;
+    const e = htfEnds(x, ind.htf.tf)[k];
+    if (e > now && e <= end && e < at) at = e;
+  }
+  if (at === htfTimerAt && htfTimer) return;
+  clearTimeout(htfTimer);
+  htfTimer = 0;
+  htfTimerAt = at;
+  if (at < Infinity) htfTimer = setTimeout(() => { htfTimer = 0; htfTimerAt = 0; indsUpdate(); legend(S.lastBar); }, Math.min(at - now + 250, 6 * 3600e3));
+}
+// What a copy's legend row or pane header says in place of its values: why it draws nothing (a timeframe below the
+// chart's, one a free-data chart's source doesn't build), or that timeframe's bars didn't come.
+function htfWhy(c) {
+  const o = htfOf(c);
+  if (o.why) return o.why;
+  const x = o.tf && S.htf[o.tf];
+  return x?.error ? `${o.tf} bars: ${x.error}` : '';
+}
+// Each chart bar's place among the higher timeframe's bars (the regression channel's points): k at the chart bar that
+// ends with bar k, in between by the time through it; null before them.
+function htfPositions(ind) {
+  const d = htfData(ind), n = S.bars.length, out = new Array(n).fill(null);
+  if (!d || !d.h.length) return out;
+  let k = 0;
+  for (let j = 0; j < n; j++) {
+    const end = j < n - 1 ? htfChartEnd(j) : Math.min(htfChartEnd(j), d.now);
+    while (k < d.h.length && d.hEnd[k] < end) k++;
+    if (k >= d.h.length) { out[j] = d.h.length - 1 + 1e-6; continue; }
+    const from = k ? d.hEnd[k - 1] : d.h[k].t, span = d.hEnd[k] - from;
+    out[j] = k - 1 + (span > 0 ? Math.min(1, Math.max(0, (end - from) / span)) : 1);
+  }
+  return out;
+}
 // ---- CFTC Commitments of Traders: weekly net positions by group, each week from when it was published -------------
 S.cot = null;   // { symbol, rows: [{ t, comm, large, small, oi }], error }
-function cotRunner() {
-  const rows = S.cot?.symbol === S.symbol ? S.cot.rows || [] : [], span = isTime() ? specSeconds(S.spec) * 1000 : 0;
+function cotRunner(span = isTime() ? specSeconds(S.spec) * 1000 : 0) {   // span: its bars' length (a higher timeframe's)
+  const rows = S.cot?.symbol === S.symbol ? S.cot.rows || [] : [];
   let i = -1;
   return { step: (b) => {   // the last week published by the end of this bar
     while (i + 1 < rows.length && rows[i + 1].t < b.t + span) i += 1;
@@ -1178,84 +2185,816 @@ async function cotRequest() {
   } catch (e) { if (sym === S.symbol) S.cot = { symbol: sym, rows: [], error: e.message }; }
   if (sym === S.symbol) indsUpdate(true);
 }
+// ---- indicator panes, as TradingView's: a copy draws on the price pane (on a scale of its own or the price's) or in an
+// indicator pane, alone or with others (each with its own scale and levels); a pane moves up or down (above the price
+// pane too), can fill the chart (Maximize pane; the price pane too), collapse to its header and keeps the height its
+// separator is dragged to. Kept with each copy's record (ta.js indPaneClean), so its tab, layout and workspace keep
+// them; a copy with none draws where it always did. The price pane is the library's pane S.pp (pp()), 0 unless panes
+// are above it. ----
+// Its pane when nothing says otherwise: an oscillator's own (its key is the copy's id), an average's the price pane.
+const indHome = (c) => (IND_DEFS[c.type].pane === true ? c.id : 'price');
+const indGroup = (c) => c.pane?.g ?? indHome(c);
+// On the price pane: on a scale of its own (an oscillator's default) or the price's (an average's; Volume MA's, the volume's).
+const indOwnScale = (c) => (c.pane?.scale ?? (IND_DEFS[c.type].pane === true ? 'own' : 'price')) === 'own';
+// Where the copies draw: the price pane's (price), then the indicator panes from the top (panes: each one's key, its
+// copies in the list's order, its height against the price pane's h, max when it fills the chart, fold when collapsed
+// to its header), how many of them are above the price pane (above: the first ones, up on their records), whether the
+// price pane fills the chart (pmax) and each copy's scale on the price pane (scale: id -> 'own' or 'price'). A pane's
+// place, height, max, up and fold are its first copy's; a pane with no place (one added since) goes below the others,
+// in the list's order. One pane at most fills the chart, the price pane first.
+function indPanes(cfg = S.indCfg) {
+  const price = [], groups = new Map();
+  cfg.forEach((c, i) => {
+    const g = indGroup(c);
+    if (g === 'price') { price.push(c); return; }
+    if (!groups.has(g)) groups.set(g, { key: g, list: [], at: i, n: c.pane?.n, h: c.pane?.h, max: !!c.pane?.max, up: !!c.pane?.up, fold: !!c.pane?.fold });
+    groups.get(g).list.push(c);
+  });
+  const panes = [...groups.values()].sort((a, b) => b.up - a.up || (a.n ?? Infinity) - (b.n ?? Infinity) || a.at - b.at);
+  const pmax = !!panes.length && cfg.some((c) => c.pane?.pmax);
+  let maxed = pmax;
+  for (const p of panes) { if (maxed) p.max = false; maxed ||= p.max; if (p.max) p.fold = false; }
+  return { price, panes, scale: new Map(cfg.map((c) => [c.id, indOwnScale(c) ? 'own' : 'price'])), above: panes.filter((p) => p.up).length, pmax };
+}
+// The library's place of indicator pane k (0 from the top): those above the price pane first, then the price pane (at
+// lay.above), then the rest.
+const indLib = (lay, k) => (k < lay.above ? k : k + 1);
+// Each copy's place for makeInd: its pane as made (0: the price pane; pane k is made k + 1, the price pane moved below
+// those above it after: indsMake), lib (its pane's place in the library then), its price scale ('': the pane's own,
+// 'vol': the volume's, 'i-<id>': one of its own with no axis), k (its row in its pane's header) and, on a pane's first,
+// the pane's height; fold on a collapsed pane's copies. In a pane of several, the one the pane was made for (its key is
+// that copy's id; else the first) has the pane's scale, axis and first header row, and each other one a scale of its
+// own: RSI (0 to 100) beside MACD reads as each does alone, and two on the same fixed range (RSI and Stochastics, 0 to
+// 100) line up. tags false: its last values stay off the axis, which reads another scale (an ATR of 5.00 among ES
+// prices, MACD on RSI's 0 to 100); its header or legend row has them. One on the same fixed range as the axis' keeps
+// them: they are at its values there.
+function indPlaces(lay) {
+  const at = new Map(), same = (a, b) => !!IND_DEFS[a.type].range && JSON.stringify(IND_DEFS[a.type].range) === JSON.stringify(IND_DEFS[b.type].range);
+  for (const c of lay.price) {
+    const own = lay.scale.get(c.id) === 'own';
+    at.set(c, { pane: 0, lib: lay.above, k: 0, scale: own ? `i-${c.id}` : IND_DEFS[c.type].pane === 'vol' ? 'vol' : '', ...(own ? { tags: false } : {}) });
+  }
+  lay.panes.forEach((p, n) => {
+    const head = p.list.find((c) => c.id === p.key) || p.list[0];
+    [head, ...p.list.filter((c) => c !== head)].forEach((c, k) => at.set(c, { pane: n + 1, lib: indLib(lay, n), k, scale: k ? `i-${c.id}` : '',
+      ...(p.fold ? { fold: true } : {}), ...(k ? (same(c, head) ? {} : { tags: false }) : { h: p.max ? 1 : p.h ?? IND_PANE_H }) }));
+  });
+  return at;
+}
+// Makes every copy's series where it draws: the price pane's first, then each pane from the top, its first copy first
+// (the library makes a pane as the first series asks for it), then moves the price pane below the panes above it
+// (S.pp: its place). Copy -> what makeInd made.
+function indsMake(lay) {
+  const at = indPlaces(lay), made = new Map();
+  for (const c of [...at.keys()].sort((a, b) => at.get(a).pane - at.get(b).pane || at.get(a).k - at.get(b).k)) made.set(c, makeInd(c, at.get(c)));
+  S.pp = lay.above && chart.panes().length > lay.above ? lay.above : 0;
+  for (let i = 0; i < S.pp; i++) chart.swapPanes(i, i + 1);   // (the model's: its pane widgets may not be made yet, as at the start)
+  return made;
+}
+// The panes' heights: the price pane 1, each indicator pane its own (as makeInd set them), a collapsed one its header's
+// (IND_FOLD_PX a row, worked out against the others' as the chart's height is now: again when it changes). One
+// maximized has the chart, the others a sliver each, and the separators can't be dragged until it is restored; when
+// it is an indicator pane, what sits on the price pane (the legend, the AMT dashboard) hides with it, as TradingView's.
+const IND_FOLD_PX = (rows) => 7 + 19 * rows;
+function indPaneSizes(lay = indPanes()) {
+  const panes = chart.panes(), max = lay.panes.findIndex((p) => p.max), big = max >= 0 || lay.pmax;
+  const fs = new Array(panes.length).fill(1);
+  lay.panes.forEach((p, k) => { if (indLib(lay, k) < fs.length) fs[indLib(lay, k)] = big ? (k === max ? 1 : 0.003) : p.h ?? IND_PANE_H; });
+  if (big && max >= 0 && (S.pp || 0) < fs.length) fs[S.pp || 0] = 0.003;
+  const folds = big ? [] : lay.panes.map((p, k) => [p, indLib(lay, k)]).filter(([p, i]) => p.fold && i < fs.length);
+  const unknown = folds.length && panes.some((_, i) => !paneSz(i).height);   // (not drawn yet: again in a moment)
+  clearTimeout(indPaneSizes.later);
+  if (unknown && (indPaneSizes.tries = (indPaneSizes.tries || 0) + 1) <= 30) indPaneSizes.later = setTimeout(() => indPaneSizes(), 100);
+  if (!unknown) indPaneSizes.tries = 0;
+  if (folds.length && !unknown) {   // f / (F + sum of the folded f) of the height there is: each one's header rows
+    const total = panes.reduce((a, _, i) => a + paneSz(i).height, 0), want = folds.map(([p]) => IND_FOLD_PX(p.list.length));
+    const F = fs.reduce((a, f, i) => a + (folds.some(([, j]) => j === i) ? 0 : f), 0), room = Math.max(1, total - want.reduce((a, b) => a + b, 0));
+    folds.forEach(([, i], j) => { fs[i] = (want[j] * F) / room; });
+  }
+  panes.forEach((p, i) => { if (Math.abs(p.getStretchFactor() - fs[i]) > 1e-9) p.setStretchFactor(fs[i]); });
+  if (chart.options().layout.panes.enableResize !== !big) chart.applyOptions({ layout: { panes: { enableResize: !big } } });
+  $('#chart-wrap').classList.toggle('pane-max', max >= 0);
+  S.paneMax = max >= 0;
+  S.paneFold = folds.map(([, i]) => i);
+  ppRestore().hidden = !lay.pmax;
+  layoutControls();
+}
+// The price pane maximized: its way back, beside the legend's first line (as an indicator pane's is on its header).
+function ppRestore() {
+  let b = $('#pp-restore');
+  if (!b) {
+    b = Object.assign(document.createElement('button'), { type: 'button', id: 'pp-restore', className: 'lg-restore', textContent: 'Restore pane', hidden: true,
+      title: 'The indicator panes back to their heights' });
+    b.onclick = (e) => { e.stopPropagation(); pricePaneMax(false); };
+    $('#legend-line').append(b);
+  }
+  return b;
+}
+// Removes every indicator's series (their panes go with them, the price pane back to the top) and builds them again
+// from S.indCfg, each where it draws.
 function indsBuild() {
   cotRequest();
   S.indFmt = indFmt();
-  for (const ind of S.inds) for (const p of ind.plots) chart.removeSeries(p.s);
-  const seen = {};
-  S.inds = S.indCfg.map((c) => {
-    const k = seen[c.type] = (seen[c.type] ?? -1) + 1;
-    const ind = makeInd(c, c.color || IND_COLORS[c.type][k % IND_COLORS[c.type].length]);
-    if (c.hidden) ind.plots.forEach((p) => p.s.applyOptions({ visible: false }));   // the legend's eye
-    return ind;
-  });
+  S.pp = 0;   // (the panes above it go with their series)
+  for (const ind of S.inds) {
+    if (ind.probe) ind.plots[0]?.s.getPane().detachPrimitive(ind.probe);
+    for (const p of ind.plots) chart.removeSeries(p.s);
+  }
+  const lay = indPanes(), made = indsMake(lay);
+  S.inds = S.indCfg.map((c) => made.get(c));
+  indPaneSizes(lay);
   indsUpdate(true);
   priceOnlyLayout();   // new series: "Scale on price only" holds for them too
   if (S.layersReady) layerSeries();   // and back in their layers
 }
-function indsChanged() {
+// A change to where copies draw: edit changes the panes indPanes gives (their order and copies, lay.price, lay.scale,
+// lay.above, lay.pmax; false: nothing to do), then every copy keeps its place (only what is not its default) and the
+// chart draws them.
+function indPaneEdit(edit) {
+  const lay = indPanes();
+  if (edit(lay) === false) return;
+  indPaneKeep(lay);
+  indsChanged();
+}
+// Each copy's place as lay has it, on its record: on the price pane, that and its scale where they are not its own; in
+// an indicator pane, the pane's key (not for its own), place, height, max, up (above the price pane) and fold (on every
+// copy in it: removing one leaves them with the others); pmax (the price pane maximized) on every copy.
+function indPaneKeep(lay) {
+  const put = (c, o) => {
+    const i = S.indCfg.indexOf(c);
+    if (i < 0) return;
+    const { pane: _, ...rest } = c;
+    S.indCfg[i] = indClean({ ...rest, pane: { ...o, ...(lay.pmax && lay.panes.length ? { pmax: true } : {}) } });
+  };
+  for (const c of lay.price) {
+    const scale = lay.scale.get(c.id), kind = IND_DEFS[c.type].pane === true ? 'own' : 'price';
+    put(c, { ...(indHome(c) !== 'price' ? { g: 'price' } : {}), ...(scale !== kind ? { scale } : {}) });
+  }
+  lay.panes.forEach((p, n) => {
+    for (const c of p.list) {
+      put(c, { ...(p.key !== indHome(c) ? { g: p.key } : {}), n, ...(p.h != null ? { h: p.h } : {}), ...(p.max ? { max: true } : {}),
+        ...(n < lay.above ? { up: true } : {}), ...(p.fold ? { fold: true } : {}) });
+    }
+  });
+  S.inds.forEach((x, i) => { if (x && S.indCfg[i]?.id === x.c.id) x.c = S.indCfg[i]; });   // (what is drawn: the same copies)
+}
+const indPaneOf = (lay, c) => lay.panes.findIndex((p) => p.list.includes(c));   // -1: the price pane
+// Its pane one place up or down (dir -1 or 1): TradingView's Move pane up and Move pane down. Past the price pane (the
+// first one below it up, the last one above it down) it changes sides; else it changes places with the next one.
+function indPaneMove(id, dir) {
+  indPaneEdit((lay) => {
+    const k = indPaneOf(lay, indById(id));
+    if (k < 0) return pricePaneStep(lay, dir);
+    if (dir < 0 && k === lay.above) lay.above += 1;
+    else if (dir > 0 && k === lay.above - 1) lay.above -= 1;
+    else {
+      const j = k + dir;
+      if (j < 0 || j >= lay.panes.length) return false;
+      [lay.panes[k], lay.panes[j]] = [lay.panes[j], lay.panes[k]];
+    }
+    lay.panes.forEach((p) => { p.max = false; });
+    lay.pmax = false;
+    return true;
+  });
+}
+// The price pane one place up or down: the indicator pane above it goes below it, or the one below it above.
+function pricePaneStep(lay, dir) {
+  const to = lay.above + dir;
+  if (to < 0 || to > lay.panes.length) return false;
+  lay.above = to;
+  lay.panes.forEach((p) => { p.max = false; });
+  lay.pmax = false;
+  return true;
+}
+const pricePaneMove = (dir) => indPaneEdit((lay) => pricePaneStep(lay, dir));
+// Its pane fills the chart (on) or goes back to its height: TradingView's Maximize pane and Restore pane. (id: the
+// price pane's for a copy on it, or a Tatanka study's: pricePaneMax.)
+function indPaneMax(id, on) {
+  indPaneEdit((lay) => {
+    const k = indPaneOf(lay, indById(id));
+    if (k < 0) return paneMaxSet(lay, -1, on);
+    return paneMaxSet(lay, k, on);
+  });
+}
+function paneMaxSet(lay, k, on) {   // k: the indicator pane, -1 the price pane
+  if (!lay.panes.length) return false;
+  lay.panes.forEach((p, i) => { p.max = on && i === k; if (p.max) p.fold = false; });
+  lay.pmax = on && k < 0;
+  return true;
+}
+const pricePaneMax = (on) => indPaneEdit((lay) => paneMaxSet(lay, -1, on));
+// Its pane collapsed to its header (on: its copies' rows, their values still updating) or back to its height.
+function indPaneFold(id, on) {
+  indPaneEdit((lay) => {
+    const k = indPaneOf(lay, indById(id));
+    if (k < 0 || lay.panes[k].fold === on) return false;
+    lay.panes[k].fold = on;
+    if (on) { lay.panes.forEach((p) => { p.max = false; }); lay.pmax = false; }
+    return true;
+  });
+}
+// It moves: into another indicator pane (to: its key), onto the price pane ('price', on its own scale or the price's:
+// scale 'own' or 'price'), or into a new pane right below the one it is in ('new'; from the price pane, the first below
+// it) or right above it ('newUp'; from the price pane, the last above it). Any of these restores a maximized pane.
+function indMoveTo(id, to, scale = 'own') {
+  indPaneEdit((lay) => {
+    const c = indById(id);
+    if (!c) return false;
+    const k = indPaneOf(lay, c);
+    let at = k < 0 ? lay.above : k + (to === 'newUp' ? 0 : 1), up = k < 0 ? to === 'newUp' : k < lay.above;   // where a new pane goes
+    if (k < 0) lay.price.splice(lay.price.indexOf(c), 1);
+    else {
+      const p = lay.panes[k];
+      p.list.splice(p.list.indexOf(c), 1);
+      if (!p.list.length) {   // the last one out: the pane goes
+        lay.panes.splice(k, 1);
+        if (k < lay.above) lay.above -= 1;
+        at = k;
+      }
+    }
+    lay.panes.forEach((p) => { p.max = false; });
+    lay.pmax = false;
+    if (to === 'price') { lay.price.push(c); lay.scale.set(c.id, scale); return true; }
+    if (to === 'new' || to === 'newUp') {   // its own id is the key unless another pane has it (it was moved out of the one made for it)
+      const key = lay.panes.some((p) => p.key === c.id) ? indNewId(new Set([...S.indCfg.map((x) => x.id), ...lay.panes.map((p) => p.key)])) : c.id;
+      lay.panes.splice(at, 0, { key, list: [c], h: undefined, max: false, fold: false });
+      if (up) lay.above += 1;
+      return true;
+    }
+    const p = lay.panes.find((x) => x.key === to);
+    if (!p) return false;
+    p.list.push(c);
+    return true;
+  });
+}
+// On the price pane: its own scale or the price's.
+function indScaleSet(id, scale) {
+  indPaneEdit((lay) => {
+    const c = indById(id);
+    if (!c || indPaneOf(lay, c) >= 0 || lay.scale.get(id) === scale) return false;
+    lay.scale.set(id, scale);
+    return true;
+  });
+}
+// A separator dragged (the library tells nothing): after a press on the page ends, each indicator pane's height
+// against the price pane's, kept with its copies when it changed (the chart shows it already: nothing is drawn again).
+// A collapsed pane keeps its height: dragged, it goes back to its header's.
+function indPaneHeights() {
+  if (S.paneMax || !S.inds.length) return;
+  const lay = indPanes(), panes = chart.panes();
+  if (!lay.panes.length || lay.pmax || panes.length !== lay.panes.length + 1) return;
+  const base = panes[lay.above].getStretchFactor();
+  if (!(base > 0)) return;
+  const hs = lay.panes.map((p, n) => (p.fold ? p.h : Math.round(Math.min(50, Math.max(0.02, panes[indLib(lay, n)].getStretchFactor() / base)) * 1000) / 1000));
+  const moved = (h, n) => !lay.panes[n].fold && Math.abs(h - (lay.panes[n].h ?? IND_PANE_H)) >= 0.002;
+  if (!hs.some(moved)) {
+    if (lay.panes.some((p) => p.fold)) indPaneSizes(lay);   // a collapsed one's separator: back to its header
+    return;
+  }
+  hs.forEach((h, n) => { if (!lay.panes[n].fold) lay.panes[n].h = h; });
+  indPaneKeep(lay);
+  indsSave();
+  if (lay.panes.some((p) => p.fold)) indPaneSizes(lay);
+}
+window.addEventListener('pointerup', () => setTimeout(indPaneHeights, 0), true);
+window.addEventListener('touchend', () => setTimeout(indPaneHeights, 0), true);
+// The chart's indicators kept where the open tab keeps them (indsChanged: and drawn again).
+function indsSave() {
   if (!studyStore('inds', S.indCfg.map((c) => ({ ...c })))) local.set('inds', JSON.stringify(S.indCfg));
   cellPost('state');
+}
+function indsChanged() {
+  indsSave();
+  htfFeed();   // the higher timeframes' bars the copies need now
   indsBuild();
   renderIndMenu();
   applyStudyVisibility();
   legend(S.lastBar);
+  indDlg.refresh();
 }
 function renderIndMenu() { stRender(); }   // each indicator's instances are in its Studies row
-// The settings of every instance of one indicator type: its periods and color; right-click its name (a long press on
-// a phone) to remove it.
+const indById = (id) => S.indCfg.find((c) => c.id === id);
+// The quick settings of every copy of one indicator in its Studies row: its periods, its color (the copy's own: every
+// line drawn in it), or where one color can't stand for it (SuperTrend, Ichimoku, ADX, pivots, COT) a box for each of
+// its colors; ⚙ opens all of its settings (the Indicators dialog). Right-click its name (a long press on a phone) to
+// remove it.
 function indEditors(type) {
   const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-  return S.indCfg.map((c, i) => [c, i]).filter(([c]) => c.type === type).map(([c, i]) => {
-    const def = IND_DEFS[c.type], row = el('div', { className: 'row ind' });
+  return S.indCfg.filter((c) => c.type === type).map((c) => {
+    const def = IND_DEFS[c.type], row = el('div', { className: `row ind${def.quick ? ' wide' : ''}` });
     row.append(el('span', { className: 'ind-nm', textContent: indTitle(c), title: 'Right-click (a long press on a phone) to remove' }));
-    onMenuPress(row, '.ind-nm', (_, x, y) => showMenu(x, y, [{ label: `Remove ${indTitle(c)}`, fn: () => {
-      const j = S.indCfg.indexOf(c);
-      if (j >= 0) { S.indCfg.splice(j, 1); indsChanged(); }
-    } }]));
+    onMenuPress(row, '.ind-nm', (_, x, y) => showMenu(x, y, [{ label: `Remove ${indTitle(c)}`, fn: () => indRemove(c.id) }]));
     for (const [k, label, , lo, hi, o] of def.params) {
       if (o?.choices) {   // Pivots' range: Daily, Weekly, Monthly
         const sel = el('select', { title: label });
         sel.setAttribute('aria-label', `${def.name} ${label}`);
         sel.append(...o.choices.map((x) => new Option(x, x)));
         sel.value = c[k];
-        sel.onchange = () => { c[k] = sel.value; indsChanged(); };
+        sel.onchange = () => indSet(c.id, { [k]: sel.value });
         row.append(sel);
         continue;
       }
-      const step = o?.step || 1, inp = el('input', { type: 'number', min: lo, max: hi, step, value: c[k], title: label });
+      const step = o?.step || 1, inp = el('input', { type: 'number', ...indArrows(lo, o), max: hi, value: c[k], title: label, style: indBoxCss(c[k], 46) });
       inp.setAttribute('aria-label', `${def.name} ${label}`);
       inp.onchange = () => {
         const v = Number((Math.round(Number(inp.value) / step) * step).toFixed(indDecimals(step)));
         if (inp.value === '' || !(v >= lo && v <= hi)) { inp.value = c[k]; toast(`${label}: ${lo} to ${hi}`); return; }
-        c[k] = v;
-        indsChanged();
+        indSet(c.id, { [k]: v });
       };
       row.append(inp);
+    }
+    for (const slot of def.quick || []) {   // the pivots' formula
+      const [, choices, label] = def.ma[slot], sel = el('select', { title: label });
+      sel.setAttribute('aria-label', `${def.name} ${label}`);
+      sel.append(...choices.map(([x, t]) => new Option(t, x)));
+      sel.value = indMa(c, slot);
+      sel.onchange = () => indSet(c.id, { ma: { ...indById(c.id)?.ma, [slot]: sel.value } });
+      row.append(sel);
     }
     if (c.type === 'cvd') {
       const sel = el('select', { title: 'Restart' });
       sel.setAttribute('aria-label', 'Cumulative delta restart');
       sel.append(el('option', { value: 'session', textContent: 'each session' }), el('option', { value: 'none', textContent: 'never' }));
       sel.value = c.reset;
-      sel.onchange = () => { c.reset = sel.value; indsChanged(); };
+      sel.onchange = () => indSet(c.id, { reset: sel.value });
       row.append(sel);
-    } else {
-      const col = el('input', { type: 'color', value: S.inds[i]?.color || '#ffffff', title: 'Color' });
-      col.setAttribute('aria-label', `${def.name} color`);
-      col.onchange = () => { c.color = col.value; indsChanged(); };
+    }
+    for (const [label, js] of indSwatches(c)) {
+      const col = el('input', { type: 'color', value: indSwatchColor(c, js), title: label === 'Color' ? 'Color' : `${label} color` });
+      col.setAttribute('aria-label', `${def.name} ${label === 'Color' ? 'color' : `${label} color`}`);
+      col.onchange = () => { const now = indById(c.id); if (now) indSet(c.id, indSwatchSet(now, js, col.value)); };   // as it is now
       row.append(col);
     }
+    const set = el('button', { type: 'button', className: 'ind-set', textContent: '⚙', title: 'All its settings: each line\'s style, levels, fills, presets' });
+    set.setAttribute('aria-label', `${indTitle(c)} settings`);
+    set.onclick = () => indOpenSettings(c.id);
+    row.append(set);
     return row;
   });
 }
-function indAdd(type) {
-  if (S.indCfg.length >= IND_MAX) { toast(`Up to ${IND_MAX} indicators`); return; }
-  const c = indClean({ type });
-  const taken = (len) => S.indCfg.some((x) => x.type === type && x.len === len);
-  if (c.len != null && taken(c.len)) c.len = [9, 20, 50, 100, 200].find((n) => !taken(n)) ?? c.len;
-  S.indCfg.push(c);
+// The Studies row's color boxes: [label, plot indexes] (null: the copy's own color, every line drawn in it).
+function indSwatches(c) {
+  const def = IND_DEFS[c.type];
+  return def.swatches || [['Color', null]];
+}
+function indSwatchColor(c, js) {
+  if (!js) {   // the copy's color as its first line drawn in it shows it
+    const j = IND_DEFS[c.type].plots.findIndex((pl) => pl.color === 'main');
+    return j >= 0 ? indStyle(c, j).color : c.color || '#ffffff';
+  }
+  return indStyle(c, js[0]).color;
+}
+// What a color box changes: the copy's color, and every line drawn in it again (one given a color of its own in the
+// dialog too); or those plots' colors.
+function indSwatchSet(c, js, color) {
+  const def = IND_DEFS[c.type], plots = def.plots.map((_, j) => ({ ...(c.plots?.[j] || {}) }));
+  if (!js) {
+    def.plots.forEach((pl, j) => { if (pl.color === 'main') delete plots[j].color; });
+    return { color, plots };
+  }
+  for (const j of js) plots[j].color = color;
+  return { plots };
+}
+// One copy's settings changed (o: what changes): cleaned, kept and drawn again.
+function indSet(id, o) {
+  const i = S.indCfg.findIndex((c) => c.id === id);
+  if (i < 0) return;
+  const c = indClean({ ...S.indCfg[i], ...o });
+  if (!c) return;
+  S.indCfg[i] = c;
   indsChanged();
+}
+function indRemove(id) {
+  const i = S.indCfg.findIndex((c) => c.id === id);
+  if (i >= 0) { S.indCfg.splice(i, 1); indsChanged(); }
+}
+// Another copy of an indicator: a color of its own, kept with it (the first of its colors no copy of it has), and,
+// where its kind has them, the first of its usual other settings no copy has (EMA 9 beside EMA 21, a Weekly pivot
+// beside the Daily, Bollinger at 3 deviations), within its limits. Starts at TradingView's levels and fills. v: its
+// inputs as the dialog has them, for one with settings ready made (ST_READY).
+function indAdd(type, v = null) {
+  if (S.indCfg.length >= IND_MAX) { toast(`Up to ${IND_MAX} indicators`); return null; }
+  const def = IND_DEFS[type], same = S.indCfg.filter((x) => x.type === type), pal = IND_COLORS[type] || ['#4fc3f7'];
+  const c = indClean({ type, v: 2 });
+  c.color = pal.find((col) => !same.some((x) => x.color === col)) || pal[same.length % pal.length];
+  const set = same.length ? def.sets?.find((o) => !same.some((x) => Object.keys(o).every((q) => x[q] === o[q]))) : null;   // MA cross: 34 and 50 beside 9 and 21
+  if (set) Object.assign(c, set);
+  const [k, picks] = def.more || [];
+  if (!v && k && same.some((x) => x[k] === c[k])) {
+    const free = picks.find((v) => !same.some((x) => x[k] === v));
+    if (free != null) c[k] = free;
+  }
+  const out = v ? indRecord(c, { ...indStdValues(c), ...v }) : indClean(c);   // within its limits
+  out.id = indNewId(new Set(S.indCfg.flatMap((x) => [x.id, x.pane?.g])));   // (nor a pane's key: it would join it)
+  S.indCfg.push(out);
+  indsChanged();
+  return out;
+}
+// ---- the header of an indicator in an indicator pane (TradingView's status line): its name and values, then on hover,
+// focus or a tap its eye, ⚙ settings and ⋯ more (Settings, Hide, Add alert, the pane's moves, Remove). Over the pane, so
+// it follows it as panes come, go or are dragged to another height; several in one pane, one row under the other. With
+// the focus on one, Shift+↑ and Shift+↓ move its pane. Saved pictures draw it (chartImage). ----
+// (made here, so web/index.html stays as it is shared with the other work on main)
+$('#overlay').after(Object.assign(document.createElement('div'), { id: 'pane-hds' }));
+let paneHdRaf = 0;
+function paneHdQueue() {
+  if (paneHdRaf || typeof requestAnimationFrame !== 'function') return;
+  paneHdRaf = requestAnimationFrame(() => { paneHdRaf = 0; paneHds(); });
+}
+function paneHds() {
+  const box = $('#pane-hds');
+  if (!box) return;
+  // the price pane's things follow it once the panes are drawn where they now are (layoutControls)
+  if ($('#chart-wrap').style.getPropertyValue('--pp-top') !== `${ppTop()}px`) layoutControls();
+  const wrap = $('#chart-wrap').getBoundingClientRect(), keep = new Set(), next = new Map();   // pane -> the next row's top
+  const list = S.inds.filter((ind) => ind?.at?.pane > 0 && ind.plots[0]).sort((a, b) => a.at.pane - b.at.pane || a.at.k - b.at.k);
+  for (const ind of list) {
+    const id = ind.c.id, s = ind.plots[0].s;
+    keep.add(id);
+    let row = box.querySelector(`.pane-hd[data-id="${id}"]`);
+    if (!row) { row = paneHdRow(ind); box.append(row); }
+    row.classList.toggle('off', !!ind.c.hidden);
+    const t = row.querySelector('.lg-t'), parts = indParts(ind), sig = JSON.stringify(parts);
+    if (t.dataset.parts !== sig) {
+      t.dataset.parts = sig;
+      t.replaceChildren(...parts.map(([x, col]) => { const sp = document.createElement('span'); sp.textContent = x; sp.style.color = col; return sp; }));
+    }
+    const eye = row.querySelector('.lg-eye');
+    if (eye.dataset.off !== String(!!ind.c.hidden)) {
+      eye.dataset.off = String(!!ind.c.hidden);
+      eye.innerHTML = EYE_SVG(!!ind.c.hidden);
+      eye.title = ind.c.hidden ? 'Show' : 'Hide (stays on the chart)';
+      eye.setAttribute('aria-label', `${ind.c.hidden ? 'Show' : 'Hide'} ${indTitle(ind.c)}`);
+    }
+    const tip = `${htfNote(ind.c) ? `${htfNote(ind.c)}\n\n` : ''}${PANE_HD_TIP}`;
+    if (row.title !== tip) row.title = tip;
+    const restore = row.querySelector('.lg-restore'), maxed = !!ind.c.pane?.max && ind.at.k === 0;
+    if (restore.hidden === maxed) restore.hidden = !maxed;
+    const expand = row.querySelector('.lg-expand'), folded = !!ind.at.fold && ind.at.k === 0;   // a collapsed pane's way back
+    if (expand.hidden === folded) expand.hidden = !folded;
+    row.classList.toggle('fold', !!ind.at.fold);
+    const r = s.getPane().getHTMLElement()?.getBoundingClientRect();
+    if (!r) continue;
+    // a pane too short for it (another one maximized, or many in one pane) shows none, or only the rows that fit
+    const y = next.get(ind.at.pane) ?? Math.round(r.top - wrap.top + 2), fits = r.height >= 24 && (ind.at.k === 0 || y + 16 <= r.bottom - wrap.top);
+    if (row.hidden === fits) row.hidden = !fits;
+    if (!fits) continue;
+    const top = `${y}px`, left = `${Math.round(r.left - wrap.left + labelX(s) - 4)}px`;
+    if (row.style.top !== top) row.style.top = top;
+    if (row.style.left !== left) row.style.left = left;
+    const max = `${Math.max(80, Math.round(r.width - labelX(s) - 8))}px`;
+    if (row.style.maxWidth !== max) row.style.maxWidth = max;
+    next.set(ind.at.pane, y + row.offsetHeight + 1);
+  }
+  for (const row of [...box.children]) if (!keep.has(row.dataset.id)) row.remove();
+}
+const PANE_HD_TIP = 'Right-click (a long press on a phone) for more: move or maximize its pane, Remove';
+function paneHdRow(ind) {
+  const el = (tag, props = {}) => Object.assign(document.createElement(tag), props), id = ind.c.id, name = () => indTitle(indById(id) || ind.c);
+  const row = el('div', { className: 'pane-hd lg-row' }), bs = el('span', { className: 'lg-bs' });
+  row.dataset.id = id;
+  row.title = PANE_HD_TIP;
+  const eye = el('button', { type: 'button', className: 'lg-b lg-eye' });
+  const set = el('button', { type: 'button', className: 'lg-b', textContent: '⚙', title: 'Settings' });
+  const more = el('button', { type: 'button', className: 'lg-b', textContent: '⋯', title: 'More: move or maximize its pane, Remove' });
+  const restore = el('button', { type: 'button', className: 'lg-restore', textContent: 'Restore pane', title: 'Back to its height, with the other panes', hidden: true });
+  const expand = el('button', { type: 'button', className: 'lg-restore lg-expand', textContent: 'Expand pane', title: 'Back to its height: its lines drawn again', hidden: true });
+  set.setAttribute('aria-label', `${name()} settings`);
+  more.setAttribute('aria-label', `More for ${name()}`);
+  more.setAttribute('aria-haspopup', 'menu');
+  eye.onclick = (e) => { e.stopPropagation(); hideStudy(`ind:${id}`, !indById(id)?.hidden); };
+  set.onclick = (e) => { e.stopPropagation(); indOpenSettings(id); };
+  more.onclick = (e) => { e.stopPropagation(); indMenuAt(more, id, e); };
+  restore.onclick = (e) => { e.stopPropagation(); indPaneMax(id, false); };
+  expand.onclick = (e) => { e.stopPropagation(); indPaneFold(id, false); };
+  row.onclick = () => { if (!matchMedia('(hover: hover)').matches) row.classList.toggle('sel'); };
+  row.ondblclick = () => { if (matchMedia('(hover: hover)').matches) indOpenSettings(id); };
+  row.onkeydown = (e) => {   // Shift+↑ / Shift+↓: its pane up or down (the focus stays on the button)
+    if (!e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    indPaneMove(id, e.key === 'ArrowUp' ? -1 : 1);
+  };
+  bs.append(eye, set, more);
+  row.append(el('span', { className: 'lg-t' }), bs, restore, expand);
+  return row;
+}
+// A copy's ⋯ menu under its button; opened with Enter or Space (detail 0), the focus goes to its first item.
+const indMenuAt = (btn, id, e) => menuAt(btn, indMenu(id), e);
+function menuAt(btn, items, e) {
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 2, items, btn);
+  if (e?.detail === 0 && !$('#ctx').hidden) ctxFocus();
+}
+// A copy's settings: the Indicators dialog, on it.
+function indOpenSettings(id) {
+  if (indById(id)) openInd(`ind:${id}`);
+}
+// The menu of a copy on the chart (its legend row, its pane's header): Settings, Hide or Show, Add alert, where it draws
+// (indPaneItems), Remove.
+function indMenu(id) {
+  const c = indById(id);
+  if (!c) return [];
+  return [
+    { label: 'Settings…', fn: () => indOpenSettings(id) },
+    { label: c.hidden ? 'Show' : 'Hide', fn: () => hideStudy(`ind:${id}`, !c.hidden) },
+    ...(indAlerts(c.type) && S.instruments[S.symbol] ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: `i:${c.type}`, ind: c }) }] : []),
+    ...(c.type === 'cvd' && flowOn() && S.instruments[S.symbol] ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: 'f:cvd', ind: c }) }] : []),
+    'sep',
+    ...indPaneItems(c),
+    'sep',
+    { label: 'Remove from the chart', fn: () => indRemove(id) },
+  ];
+}
+// Where a copy can go, as TradingView's Move to and Pin to scale: in an indicator pane, its pane up or down (past the
+// price pane too), filling the chart or collapsed to its header, then into the pane next to it above or below (each
+// named by what is in it; not across the price pane) or another one, a new pane above or below (one sharing its pane),
+// or onto the price pane on its own scale or the price's. On the price pane: the price pane's place and size
+// (pricePaneItems), its scale, a new pane above or below the price pane, or into an indicator pane.
+function indPaneItems(c) {
+  const lay = indPanes(), k = indPaneOf(lay, c), id = c.id, out = [], keys = matchMedia('(hover: hover)').matches;   // (a phone: no keys to show)
+  const named = (p) => { const [a, ...more] = p.list.map(indTitle); return more.length ? `${a} and ${more.length} more` : a; };
+  const vol = c.type === 'volma', price = vol ? 'volume scale' : 'price scale', n = lay.panes.length;
+  const near = (j) => k >= 0 && Math.abs(j - k) === 1 && j >= 0 && j < n && !(Math.min(j, k) === lay.above - 1 && Math.max(j, k) === lay.above);
+  if (k >= 0) {
+    const p = lay.panes[k];
+    out.push({ label: 'Move pane up', key: keys ? 'Shift+↑' : '', disabled: k === 0 && lay.above > 0, fn: () => indPaneMove(id, -1) },
+      { label: 'Move pane down', key: keys ? 'Shift+↓' : '', disabled: k === n - 1 && k >= lay.above, fn: () => indPaneMove(id, 1) },
+      { label: p.max ? 'Restore pane' : 'Maximize pane', fn: () => indPaneMax(id, !p.max) },
+      { label: p.fold ? 'Expand pane' : 'Collapse pane', fn: () => indPaneFold(id, !p.fold) }, 'sep');
+    if (near(k - 1)) out.push({ label: `Move to pane above (${named(lay.panes[k - 1])})`, fn: () => indMoveTo(id, lay.panes[k - 1].key) });
+    if (near(k + 1)) out.push({ label: `Move to pane below (${named(lay.panes[k + 1])})`, fn: () => indMoveTo(id, lay.panes[k + 1].key) });
+  } else if (n) out.push(...pricePaneItems(lay), 'sep');
+  lay.panes.forEach((p, j) => { if (j !== k && !near(j)) out.push({ label: `Merge into pane with ${named(p)}`, fn: () => indMoveTo(id, p.key) }); });
+  if (k < 0 || lay.panes[k].list.length > 1) {
+    out.push({ label: 'Move to new pane above', fn: () => indMoveTo(id, 'newUp') }, { label: 'Move to new pane below', fn: () => indMoveTo(id, 'new') });
+  }
+  if (k >= 0) {
+    out.push({ label: 'Move to price pane, own scale', fn: () => indMoveTo(id, 'price', 'own') },
+      { label: `Move to price pane, ${price}`, fn: () => indMoveTo(id, 'price', 'price') });
+  } else {
+    const own = lay.scale.get(id) === 'own';
+    out.push({ label: 'On its own scale', check: own, fn: () => indScaleSet(id, 'own') }, { label: `On the ${price}`, check: !own, fn: () => indScaleSet(id, 'price') });
+  }
+  return out;
+}
+// The price pane's own, for what draws on it (a copy on it, a Tatanka study's legend row): up or down past the
+// indicator panes (Shift+↑ and Shift+↓ on its legend rows), filling the chart or back. None with no indicator pane.
+function pricePaneItems(lay = indPanes()) {
+  if (!lay.panes.length) return [];
+  const keys = matchMedia('(hover: hover)').matches;
+  return [{ label: 'Move pane up', key: keys ? 'Shift+↑' : '', disabled: lay.above === 0, fn: () => pricePaneMove(-1) },
+    { label: 'Move pane down', key: keys ? 'Shift+↓' : '', disabled: lay.above === lay.panes.length, fn: () => pricePaneMove(1) },
+    { label: lay.pmax ? 'Restore pane' : 'Maximize pane', fn: () => pricePaneMax(!lay.pmax) }];
+}
+
+// ---- the standard indicators in the Indicators dialog (indicators.js): one entry per copy on the chart ('ind:<id>'),
+// its settings as TradingView's Inputs and Style tabs have them: its inputs, each plot's style, its levels and fills,
+// the price scale's labels and precision. The dialog edits them as flat values (indStdValues); what is kept is the copy's
+// record with only what differs from its defaults (indRecord). Its Inputs are its periods, then (TradingView's) its
+// source, moving average types and their numbers (indInputs): src, ma_<slot> and the xp keys as values, the record's src,
+// ma and xp keys (ta.js indClean).
+const IND_PREC = ['Default', '0', '1', '2', '3', '4', '5', '6', '7', '8'];
+const IND_SRC_NOTE = 'The price each bar gives it: close, open, high, low, or hl2 (high + low) / 2, hlc3 (high + low + close) / 3, '
+  + 'ohlc4 (all four) / 4, hlcc4 (high + low + 2 x close) / 4.';
+const IND_BB_NOTE = 'With SMA + Bollinger Bands: how many standard deviations the bands are from the line.';
+// What the Inputs rows say, by indicator and row (src for every source), in plain words.
+const IND_INPUT_NOTES = {
+  src: IND_SRC_NOTE,
+  'kelt.src': `${IND_SRC_NOTE} NinjaTrader's Keltner reads hlc3 (the typical price), TradingView's the close.`,
+  'cci.src': `${IND_SRC_NOTE} NinjaTrader's and TradingView's CCI read hlc3 (the typical price).`,
+  'boll.ma_basis': "The middle line's average (SMA is NinjaTrader's and TradingView's). The bands stay the standard deviation about the SMA, as TradingView's.",
+  'kelt.mult': "How many band widths (Bands style) the bands are from the middle: NinjaTrader's Offset multiplier, TradingView's Multiplier.",
+  'kelt.ma_basis': "The middle line's average of the source: SMA is NinjaTrader's, EMA TradingView's (its Use exponential MA).",
+  'kelt.ma_bands': "How far the bands are from the middle, times Offset. Average range (NinjaTrader's): the SMA of high minus low over Period. "
+    + "TradingView's: Average True Range over ATR length (its default), True Range (each bar's own), Range (the RMA of high minus low over Period).",
+  'kelt.atrLen': 'The Average True Range\'s length, with Bands style Average True Range.',
+  'rsi.ma_smooth': "The line over the RSI (Avg). EMA is NinjaTrader's (it starts from 50); TradingView's RSI-based MA is an SMA of 14. "
+    + 'SMA + Bollinger Bands adds bands either side of it. None: no line.',
+  'rsi.smooth': "The smoothing line's length (NinjaTrader's Smooth).",
+  'rsi.bbDev': IND_BB_NOTE,
+  'cci.ma_smooth': "A line over the CCI (Avg), as TradingView's: None (no line, as NinjaTrader's) or an average of it. "
+    + 'SMA + Bollinger Bands adds bands either side of it.',
+  'cci.maLen': "The smoothing line's length.",
+  'cci.bbDev': IND_BB_NOTE,
+  'macd.ma_osc': "The fast and slow averages of the source: EMA (NinjaTrader's and TradingView's) or SMA.",
+  'macd.ma_signal': 'The signal line, an average of the MACD line: EMA or SMA.',
+  'adr.len': 'How many days (weeks, months) the average is of, not counting the one now: with fewer loaded, the legend says how many.',
+  'adr.ma_from': "Open: the average range above and below the day's open. Previous close: from the last close. Low and high so far: the day's low plus the average and its high less it, where the day would end up if it runs its average range from here.",
+  'adr.mult': 'The outer lines: this many average ranges away. 1: the whole average range.',
+  'adr.inner': 'The inner lines: this share of the average range. 0.5: half of it.',
+  'swing.len': 'Bars needed on each side: a high above this many bars before it and not below as many after it. 2: Williams fractals. A mark shows up only when the last of them has closed, on the bar it is about, and then never moves.',
+  'zigzag.size': 'How far price has to come back from a high or low before it is a turn, in average true ranges, percent or points. A turn is marked only once a closed bar has come back that far, and stays for the bars loaded (loading older ones can change the first few at the left edge).',
+  'zigzag.ma_by': "Average true ranges fits every symbol and timeframe (the ATR as it was at the turn). This one looks at the reversal size only, on highs and lows: TradingView's also needs its Pivot legs and NinjaTrader's can use closes, so at the same percent or points some of their turns differ.",
+  'squeeze.dev': 'Bollinger Bands: standard deviations from the average.',
+  'squeeze.mult': 'Keltner Channels: average ranges from the average. The squeeze is on while the Bollinger Bands are inside them.',
+  'pivots.ma_kind': "Floor: NinjaTrader's Pivots. Fibonacci: 0.382, 0.618 and 1 of the range from the pivot. Woodie: weighted by the new period's open. DeMark: one resistance and one support.",
+  'bbw.look': 'Bars the highest and lowest lines look back over (125 daily bars are about six months).',
+  'atr.ma_smooth': "The average of the true range: RMA (Wilder's, NinjaTrader's and TradingView's) or TradingView's SMA, EMA or WMA.",
+};
+// Names the dialog gives a period where the indicator's own would read badly beside the new rows (RSI's Smooth beside
+// its Smoothing type).
+const IND_INPUT_LABELS = { 'rsi.smooth': 'Smoothing length' };
+// The Inputs rows: the periods (params), the source, each moving average slot's type and the xp numbers, in the order
+// the indicator gives (order: TradingView's) or that one. by: what each is (param, src, ma with its slot, xp).
+function indInputs(c) {
+  const def = IND_DEFS[c.type], out = [], num = (k, label, d, lo, hi, o, by) => ({ name: k, label, type: o?.step ? 'float' : 'int', min: lo, max: hi, default: d, by });
+  for (const [k, label, d, lo, hi, o] of def.params) out.push(o?.choices ? { name: k, label, choices: o.choices, default: d, by: 'param' } : num(k, label, d, lo, hi, o, 'param'));
+  if (def.src) out.push({ name: 'src', label: 'Source', choices: Object.keys(IND_SRC), default: def.src, by: 'src' });
+  for (const [slot, [d, choices, label]] of Object.entries(def.ma || {})) {
+    out.push({ name: `ma_${slot}`, label, choices: choices.map(([, l]) => l), default: choices.find(([x]) => x === d)[1], by: 'ma', slot });
+  }
+  for (const [k, label, d, lo, hi, o] of def.xp || []) out.push(num(k, label, d, lo, hi, o, 'xp'));
+  if (def.order) out.sort((a, b) => def.order.indexOf(a.name) - def.order.indexOf(b.name));
+  return out.map((x) => ({ ...x, label: IND_INPUT_LABELS[`${c.type}.${x.name}`] ?? x.label,
+    description: IND_INPUT_NOTES[`${c.type}.${x.name}`] ?? (x.by === 'src' ? IND_INPUT_NOTES.src : x.description) }));
+}
+// Whether any line of it can show its last value on the price scale (not levels, dots, marks or a legend value).
+const indHasTags = (def) => def.pane !== 'vol' && def.plots.some((pl) => pl.price !== false && ['line', 'step', 'hist', 'candle'].includes(pl.kind));
+function indSchema(c) {
+  const def = IND_DEFS[c.type], out = [];
+  for (const { by: _, slot, ...x } of indInputs(c)) {
+    out.push({ ...x, group: 'Inputs', ...(def.unit && slot === def.unit.by ? { redo: [def.unit.of], moves: (now, was, get) => indMore('unitMove', null, def, now, was, get(def.unit.of)) } : {}) });   // (its size goes with its unit)
+  }
+  if (c.type === 'cvd') out.push({ name: 'reset', group: 'Inputs', label: 'Restart', choices: ['Each session', 'Never'], description: 'At each 17:00 CT session open, or never.' });
+  out.push(...indTfRows(c));
+  def.plots.forEach((pl, j) => {
+    out.push({ name: `p${j}`, group: 'Style', label: indPlotLabel(def, pl), type: 'plot', kind: pl.kind,
+      ...(pl.kind === 'mark' || pl.kind === 'value' ? { noline: true } : {}),   // letters and numbers: no width, no line style
+      ...(pl.kind === 'hist' && pl.color2 ? { greyed: (get) => (get('four') ? 'The four colors below are used' : '') } : {}),
+      description: pl.kind === 'candle' ? 'Rising and falling.' : pl.kind === 'hist' && pl.color2 ? 'Above and below zero.' : '' });
+    if (pl.kind === 'hist' && pl.color2) {   // MACD's: TradingView's four colors, picked by rising and falling
+      out.push({ name: 'four', group: 'Style', label: 'Histogram in four colors', type: 'bool', redo: [`p${j}`, 'c4_0', 'c4_1', 'c4_2', 'c4_3'],
+        description: "TradingView's: above and below zero, each rising or falling from the bar before. Off: above and below zero only." });
+      ['Above zero, rising', 'Above zero, falling', 'Below zero, rising', 'Below zero, falling']
+        .forEach((label, n) => out.push({ name: `c4_${n}`, group: 'Style', label, type: 'color', greyed: (get) => (get('four') ? '' : 'With Histogram in four colors on') }));
+    }
+  });
+  if (def.levels) {
+    out.push({ name: 'levels', group: 'Levels', label: 'Horizontal levels', type: 'levels', max: IND_LEVELS_MAX,
+      description: 'Each with its value, color, opacity, width and line style; untick one to hide it.' });
+  }
+  (def.fills || []).forEach((f, k) => out.push({ name: `f${k}`, group: 'Fills', label: f.label, type: 'fill',
+    description: f.kind === 'levels' ? 'Between the highest and the lowest level shown.' : f.a != null ? `Between the ${def.lines[f.a][1].toLowerCase()} and ${def.lines[f.b][1].toLowerCase()} lines${f.kind === 'plots' ? '' : `, where the ${def.lines[f.a][1].toLowerCase()} is ${f.kind}`}.` : '' }));
+  if (indHasTags(def)) out.push({ name: 'label', group: 'Price scale', label: 'Labels on the price scale', type: 'bool', description: 'Each line\'s last value on the price scale.' });
+  out.push({ name: 'precision', group: 'Price scale', label: 'Precision', choices: IND_PREC, description: 'Decimals of its values, on the scale and in the legend. Default: as the indicator has them.' });
+  return out;
+}
+// TradingView's Timeframe and Wait for timeframe closes, at the end of the Inputs: Chart (the chart's bars) or a higher
+// timeframe, or Custom… to type one (45m, 3h, 2D: indTfParse), kept in the list with the chart's custom timeframes
+// (the timeframe menu's Custom group) that are above this chart's; one below this chart's is listed only when the copy
+// has it, and said not to draw.
+const IND_TF_NOTE = 'Works the indicator out on these bars, as on a chart of that timeframe (this chart\'s session, RTH '
+  + 'or not, holidays and early closes), and shows it on this chart\'s bars. Chart: this chart\'s own bars. Custom…: '
+  + 'type one, as 45m, 3h or 2D.';
+const IND_WAIT_NOTE = 'On: each bar shows the last closed bar of that timeframe, a step at the bar that ends with it; '
+  + 'it never changes once drawn. Off: the forming bar too, as of each bar\'s close (worked out from this chart\'s bars) '
+  + 'and with every trade live. With a timeframe only.';
+function indTfRows(c) {
+  const own = IND_DEFS[c.type].tfs;
+  if (own) return [{ name: 'tf', group: 'Inputs', label: 'Range of', choices: own, description: 'The average range of days (1D), weeks (1W) or months (1M), on this chart\'s session. The lines and how much is used are as of each bar.' }];
+  const kind = htfKind(), above = (tf) => kind !== 'time' || taTfSec(tf) > taTfSec(S.spec), why = htfOf(c).why;
+  const choices = ['Chart', ...[...new Set([...indTfChoices(S.spec, kind), ...(S.tfCustom || []).filter((tf) => indTfOk(tf) && above(tf))])].sort((a, b) => taTfSec(a) - taTfSec(b))];
+  if (c.tf && !choices.includes(c.tf)) choices.push(c.tf);
+  const custom = { label: 'Custom…', title: 'Timeframe', placeholder: 'e.g. 45m, 3h, 2D',
+    message: 'Minutes (45m), hours (3h), days (2D), weeks (2W) or months (3M), above this chart\'s.',
+    check: (text) => {
+      const tf = indTfParse(text);
+      if (!tf) return { error: 'Timeframe: whole minutes (up to 1440m), hours (up to 24h), days, weeks or months, as 45m, 3h, 2D' };
+      return above(tf) ? { value: tf } : { error: `Timeframe: ${tf} is not above this chart's ${S.spec}` };
+    } };
+  return [{ name: 'tf', group: 'Inputs', label: 'Timeframe', choices, custom, description: why ? `${IND_TF_NOTE} Now: ${why}.` : IND_TF_NOTE },
+    { name: 'wait', group: 'Inputs', label: 'Wait for timeframe closes', type: 'bool', description: IND_WAIT_NOTE }];
+}
+// A copy's settings as the dialog shows them: its inputs, and each style with its colors as drawn (#rrggbb).
+function indStdValues(c) {
+  const def = IND_DEFS[c.type], v = {}, main = c.color || '#ffffff', col = (t) => indColor(t, main);
+  for (const x of indInputs(c)) {
+    if (x.by === 'src') v.src = indSrc(c);
+    else if (x.by === 'ma') v[x.name] = def.ma[x.slot][1].find(([t]) => t === indMa(c, x.slot))[1];
+    else if (x.by === 'xp') v[x.name] = indXp(c, x.name);
+    else v[x.name] = c[x.name];
+  }
+  if (c.type === 'cvd') v.reset = c.reset === 'none' ? 'Never' : 'Each session';
+  v.tf = c.tf || 'Chart';
+  if (!def.tfs) v.wait = c.wait !== false;
+  def.plots.forEach((pl, j) => {
+    const st = indPlotStyle(c, j);
+    v[`p${j}`] = { show: st.show, color: col(st.color), ...(st.color2 ? { color2: col(st.color2) } : {}), opacity: st.opacity, width: st.width, dash: st.dash };
+    if (pl.kind === 'hist' && pl.color2) { v.four = st.four; st.c4.forEach((x, n) => { v[`c4_${n}`] = x; }); }
+  });
+  if (def.levels) v.levels = indLevels(c).map((lv) => ({ ...lv }));
+  (def.fills || []).forEach((f, k) => { const st = indFillStyle(c, k); v[`f${k}`] = { show: st.show, color: col(st.color), opacity: st.opacity }; });
+  if (indHasTags(def)) v.label = c.scale?.label !== false;
+  v.precision = c.scale?.precision != null ? String(c.scale.precision) : 'Default';
+  return v;
+}
+// The copy at its defaults: its kind's settings and style, TradingView's levels and fills, its own color kept.
+const indFresh = (c) => indClean({ type: c.type, id: c.id, v: 2, color: c.color });
+// The values the dialog shows, back as the copy's record: what differs from its defaults (a color left as the
+// default keeps following the copy's color or the candle colors).
+function indRecord(c, v) {
+  const def = IND_DEFS[c.type], d = indStdValues(indFresh(c)), same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const out = { type: c.type, id: c.id, v: 2, color: c.color, ...Object.fromEntries(def.params.map(([k]) => [k, v[k]])) };
+  if (def.src) out.src = v.src;
+  if (def.ma) out.ma = Object.fromEntries(Object.entries(def.ma).map(([slot, [dv, choices]]) => [slot, choices.find(([, l]) => l === v[`ma_${slot}`])?.[0] ?? dv]));
+  for (const [k] of def.xp || []) out[k] = v[k];   // (indClean keeps what is not the indicator's own)
+  if (c.type === 'cvd') out.reset = v.reset === 'Never' ? 'none' : 'session';
+  if (indTfOk(v.tf)) { out.tf = v.tf; out.wait = v.wait !== false; }   // (indClean keeps wait only when off)
+  const plots = def.plots.map((pl, j) => {
+    const a = v[`p${j}`], b = d[`p${j}`], o = {};
+    for (const k of ['show', 'color', 'color2', 'opacity', 'width', 'dash']) if (a[k] !== undefined && !same(a[k], b[k])) o[k] = a[k];
+    if (pl.kind === 'hist' && pl.color2) {
+      if (v.four !== d.four) o.four = v.four;
+      const c4 = [0, 1, 2, 3].map((n) => v[`c4_${n}`]);
+      if (!same(c4, [0, 1, 2, 3].map((n) => d[`c4_${n}`]))) o.c4 = c4;
+    }
+    return o;
+  });
+  if (plots.some((o) => Object.keys(o).length)) out.plots = plots;
+  if (def.levels && !same(v.levels, d.levels)) out.levels = v.levels;
+  const fills = (def.fills || []).map((f, k) => Object.fromEntries(Object.entries(v[`f${k}`]).filter(([x, y]) => !same(y, d[`f${k}`][x]))));
+  if (fills.some((o) => Object.keys(o).length)) out.fills = fills;
+  const scale = { ...(v.label === false ? { label: false } : {}), ...(v.precision !== 'Default' ? { precision: Number(v.precision) } : {}) };
+  if (Object.keys(scale).length) out.scale = scale;
+  if (c.pane) out.pane = c.pane;   // where it draws (its pane's menu)
+  if (c.hidden) out.hidden = true;
+  return indClean(out);
+}
+// TradingView's own settings of an indicator whose defaults here are NinjaTrader's: a preset in Presets ▾ (its inputs
+// only; the copy keeps its style). Keltner's: an EMA 20 of the close, bands 2 Average True Ranges of 10.
+const IND_TV = {
+  kelt: { name: "TradingView's Keltner Channels", v: { len: 20, mult: 2, src: 'close', ma_basis: 'EMA', ma_bands: 'Average True Range', atrLen: 10 } },
+  boll: { name: "TradingView's Bollinger Bands", v: { len: 20, dev: 2, src: 'close', ma_basis: 'SMA' } },
+  rsi: { name: "TradingView's RSI", v: { len: 14, src: 'close', ma_smooth: 'SMA', smooth: 14, bbDev: 2 } },
+  cci: { name: "TradingView's CCI", v: { len: 20, src: 'hlc3', ma_smooth: 'None', maLen: 14, bbDev: 2 } },
+  stoch: { name: "TradingView's Stochastics", v: { k: 14, smooth: 1, d: 3 } },
+  swing: { name: 'Williams fractals (2 bars each side)', v: { len: 2 } },
+  macd: { name: 'Awesome Oscillator (the MACD line: SMA 5 less SMA 34 of hl2)', v: { fast: 5, slow: 34, smooth: 5, src: 'hl2', ma_osc: 'SMA', ma_signal: 'SMA' } },
+};
+// Its name in the dialog's list: as the legend has it, numbered where two read the same (EMA 21 (2)).
+function indDlgTitle(c) {
+  const t = indTitle(c), same = S.indCfg.filter((x) => indTitle(x) === t);
+  return same.length > 1 ? `${t} (${same.indexOf(c) + 1})` : t;
+}
+function indStdAdapter(id) {
+  const now = () => indById(id), c = now();
+  if (!c) return null;
+  const def = IND_DEFS[c.type], where = () => {
+    const k = S.indCfg.filter((x) => x.type === c.type).indexOf(now());
+    return k > 0 ? `the ${['first', 'second', 'third', 'fourth', 'fifth', 'sixth'][k] || `${k + 1}th`} ${def.name}` : `the first ${def.name}`;
+  };
+  const values = () => indStdValues(now() || c), defaults = () => indStdValues(indFresh(now() || c));
+  return {
+    key: `ind:${id}`, presetKey: c.type, std: true, title: indDlgTitle(c), version: '', colorFormat: 'hex', defaultsName: 'the defaults',
+    note: `${def.long || def.name}. This chart's own (on every device): saved for ${setWhere()} only. Apply to all charts gives these settings to ${where()} on every chart. Presets are shared by every ${def.name}.`,
+    shown: () => !now()?.hidden, show: (on) => hideStudy(`ind:${id}`, !on),
+    schema: () => indSchema(now() || c), defaults, builtins: () => (IND_TV[c.type] ? [{ name: IND_TV[c.type].name, settings: IND_TV[c.type].v }] : []),
+    overrides: () => { const v = values(), d = defaults(); return Object.fromEntries(Object.entries(v).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k]))); },
+    perSymbol: () => ({}), symbolNames: [],
+    async save(d) {
+      const x = now();
+      if (!x) return;
+      const i = S.indCfg.indexOf(x);
+      S.indCfg[i] = indRecord(x, { ...defaults(), ...d });
+      indsChanged();
+    },
+    allMessage: () => `${where()[0].toUpperCase()}${where().slice(1)} on every tab of every chart, layout and workspace takes these settings, its inputs and colors included. A chart without one is left as it is; each keeps its own eye (shown or hidden).`,
+    async applyAll(d) {   // here first (as Apply), then the same place on every chart (env.allCharts: indsAllCharts)
+      await this.save(d);
+      const x = now();
+      const { id: _, hidden: __, pane: ___, ...rec } = x;   // each chart keeps its own eye and panes
+      return { std: true, type: x.type, k: S.indCfg.filter((y) => y.type === x.type).indexOf(x), rec };
+    },
+  };
+}
+// Apply to all charts for a standard indicator: these settings on the copy of its kind in the same place (the first
+// EMA, the second EMA...) on every tab of every chart, layout and workspace; a chart without one is left as it is.
+// This chart's tabs and shared set here, the others through layout.js (tkIndsPut). Resolves to how many other
+// workspaces took it.
+async function indsAllCharts(ind) {
+  if (TK_CELL !== null) {   // a chart of a layout: the page around it does the rest
+    indsAllHere(ind);
+    window.parent.postMessage({ tk: true, type: 'all', key: 'inds', ind }, location.origin);
+    return 0;
+  }
+  if (!TK_MULTI) indsAllHere(ind);   // (a layout's page: its charts do theirs)
+  return workspaces ? workspaces.indsAll(ind, -1) : 0;
+}
+function indsAllHere(ind) {
+  let n = 0;
+  for (const t of S.tabs) {
+    if (!t.own || t === ownTab()) continue;   // the open tab: as it shows, below
+    const inds = tkIndsPut(t.own.inds, ind);
+    if (inds !== t.own.inds) { t.own = { ...t.own, inds }; n += 1; }
+  }
+  if (n) saveTabs();
+  if (ownTab()) {   // the chart's shared set (its linked tabs)
+    const was = rawLocal('inds', []), shared = tkIndsPut(was, ind);
+    if (shared !== was) local.set('inds', JSON.stringify(shared));
+  }
+  const cur = tkIndsPut(S.indCfg, ind);
+  if (cur !== S.indCfg) { S.indCfg = indsFrom(cur); indsChanged(); }
 }
 
 // ---- the visible-range or composite volume profile at the right edge ----------------------------------------------
@@ -1270,16 +3009,79 @@ S.vpLive = {};  // AAVP, PVP: kind -> their plots' values on the bars that forme
 const vpHeld = {};   // kind -> {sym, key, byStart}: the finished profiles held, named in the next request
 const vpBusy = {};
 const vpIntraday = () => /^\d+[smhtvrk]$/.test(S.spec);   // NinjaTrader's IsIntraday: seconds to hours, tick, volume, range, Renko
+// A stock charted from Interactive Brokers: its volume profiles run on its history from there (ib_history.py), stored
+// here as a future's minutes are. Other free-data charts have no bars to build them from.
+const extMinutes = () => S.ext?.minutes === 'ibkr';
+const vpOnExt = (k) => VP_KINDS.includes(baseOf(k)) && extMinutes();
+const VP_TIER_WORDS = { '1m': '1-minute bars', '30m': '30-minute bars', '1d': 'daily bars' };
+const vpCtTime = (ms) => `${msToCtInput(ms).slice(11, 16)} CT`;
+const vpDay = (ms) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: TZ_EXCHANGE });
+// How a stock's history from Interactive Brokers stands (the answer's ib, ib_history.status), as its profiles' notice
+// says it: what is loading (each tier's progress), paused for IBKR's request limits, not connected, or why IBKR
+// refused it. Times in CT. '' once it is all in.
+function vpIbNote(ib) {
+  if (!ib || ['ready', 'none'].includes(ib.state)) return '';
+  const sym = S.symbol, tiers = ib.tiers || [];
+  const unit = (x) => `${x.done} of ${x.total} ${x.unit}${x.total === 1 ? '' : 's'}`;
+  const progress = tiers.length > 1
+    ? `Loading history from Interactive Brokers: ${tiers.map((x) => `${VP_TIER_WORDS[x.size]}: ${x.whole ? 'done' : unit(x)}`).join('; ')}`
+    : `Loading 1-minute history from Interactive Brokers: ${unit(tiers[0] || { done: ib.done, total: ib.total, unit: 'week' })}`;
+  if (ib.state === 'loading') return `${progress}.`;
+  if (ib.state === 'paced') return `${progress}, paused for IBKR's request limits until ${vpCtTime(ib.retry)}.`;
+  if (ib.state === 'slow') return `${progress}. IBKR sent no answer in time: asking again at ${vpCtTime(ib.retry)}.`;
+  if (ib.state === 'offline') return `Interactive Brokers is not connected, so no history of ${sym} loads from it${ib.last ? ` (its 1-minute bars here end ${vpDay(ib.last)} ${vpCtTime(ib.last)})` : ''}. Connections > Interactive Brokers.`;
+  if (ib.state === 'refused') return `Interactive Brokers refused ${sym}'s ${VP_TIER_WORDS[ib.size] || 'history'}: ${ib.why}. Asking again at ${vpCtTime(ib.retry)}.`;
+  if (ib.state === 'foreign') return `Another feed's 1-minute bars are stored under ${sym} here, so none load from Interactive Brokers.`;
+  return '';
+}
+// Which bars a stock's AAVP or PVP took where (the profiles' tiers, the answer's tier_from), for its notice: '' when
+// they are all 1-minute bars.
+function vpTierNote(kind, d) {
+  if (!d || kind === 'prof') return '';
+  const used = new Set((kind === 'aavp' ? [d.profile] : d.profiles || []).flatMap((p) => p?.tiers || []));
+  if (!used.has('30m') && !used.has('1d')) return '';
+  const f = d.tier_from || {}, parts = [];
+  if (used.has('30m')) parts.push(used.has('1m') && f['1m'] != null ? `before ${vpDay(f['1m'])} from 30-minute bars` : 'from 30-minute bars');
+  if (used.has('1d')) {
+    const finer = used.has('30m') ? f['30m'] : used.has('1m') ? f['1m'] : null;
+    parts.push(finer != null ? `before ${vpDay(finer)} from daily bars` : 'from daily bars');
+  }
+  return kind === 'aavp'
+    ? `AAVP: its stretch ${parts.join(', ')}: the volume at each price is spread over each bar's range, so the older part is coarser.`
+    : `Periods ${parts.join(', ')}: the volume at each price is spread over each bar's range, so older profiles are coarser.`;
+}
+// A stock's SVP: sessions older than its 1-minute bars are left out (a session from 30-minute or daily bars says
+// nothing at a price).
+function vpSvpNote(d, set) {
+  const ib = d?.ib;
+  if (!ib || ib.state !== 'ready' || !ib.minutes_from || (d.sessions?.length || 0) >= (set?.SessionsToKeep || 0)) return '';
+  return `SVP: no sessions before ${vpDay(ib.minutes_from)}: the 1-minute bars of ${S.symbol} here start then, and a session is not built from 30-minute or daily bars.`;
+}
+// The hover text of a stock's AAVP or PVP period (its tooltip): which bars it took.
+function vpTierTip(kind, p) {
+  const t = (p?.tiers || []).map((x) => VP_TIER_WORDS[x].replace(' bars', ''));
+  if (!t.length) return '';
+  const words = t.length === 1 ? `${t[0]} bars` : `${t.slice(0, -1).join(', ')} and ${t.at(-1)} bars`;
+  return `${kind === 'aavp' ? 'AAVP' : 'PVP'} from ${p.window[0]}, this period: ${words}`;
+}
 function vpBase(k) {   // k: the profile's key ('pvp', or another of it: 'pvp_2'); kind: which profile it is
   const kind = baseOf(k);
-  if (!S.st[k] || S.ext || !indReady(kind) || !S.bars.length || !S.vpSet[k]) return null;
-  const daily = S.spec === '1D';
+  if (!S.st[k] || (S.ext && !extMinutes()) || !indReady(kind) || !S.bars.length || !S.vpSet[k]) return null;
+  // AAVP and PVP on D, W and M charts too (NinjaTrader's: AAVP intraday or 1 Day, PVP intraday): the profiles are the
+  // server's from 1-minute bars whatever the chart's bars, each drawn across the bars its stretch falls in. SVP stays
+  // intraday: a session's profile is narrower than one bar there.
+  const daily = S.spec === '1D', cal = calSpec() && !daily;
   let error = S.vpErr[k] || S.vp[k]?.error || '';
-  if (kind === 'aavp' && !vpIntraday() && !daily) error = 'Use an intraday chart or a 1 Day chart. The anchor period can still be Year, Quarter, Month, Week, or Session.';
-  if (kind === 'pvp' && !vpIntraday()) error = 'Use an intraday chart (for example, 30 or 60 Minute). The profile Period can still be Daily, Weekly, Monthly, or Yearly.';
-  if (kind === 'prof' && !vpIntraday()) error = 'Use an intraday chart (for example, 30 Minute).';
-  return { kind, key: k, d: S.vp[k]?.symbol === S.symbol ? S.vp[k] : null, set: S.vpSet[k], bars: S.bars, tick: inst().tick_size,
-    periodMs: isTime() && !calSpec() ? specSeconds(S.spec) * 1000 : 0, barEnd: barCloseMs, daily, error, fmt: pxTick };
+  if (kind === 'aavp' && !vpIntraday() && !daily && !cal) error = 'Use an intraday chart or a D, W or M chart. The anchor period can still be Year, Quarter, Month, Week, or Session.';
+  if (kind === 'pvp' && !vpIntraday() && !daily && !cal) error = 'Use an intraday chart or a D, W or M chart. The profile Period can still be Daily, Weekly, Monthly, or Yearly.';
+  if (kind === 'prof' && !vpIntraday()) error = 'Use an intraday chart (for example, 30 Minute): a session\'s profile is narrower than one D, W or M bar.';
+  const d = S.vp[k]?.symbol === S.symbol ? S.vp[k] : null;
+  const ext = S.ext ? { ext: true, ibNote: [vpIbNote(d?.ib), kind === 'prof' ? vpSvpNote(d, S.vpSet[k]) : vpTierNote(kind, d)].filter(Boolean).join(' '),
+    extEmpty: kind === 'prof' ? `no 1-minute bars of ${S.symbol} in the custom session here (a session is built from 1-minute bars only).`
+      : `no bars of ${S.symbol} from Interactive Brokers here yet.` } : {};
+  return { kind, key: k, d, set: S.vpSet[k], bars: S.bars, tick: S.ext ? d?.tick ?? inst().tick_size : inst().tick_size,
+    periodMs: isTime() && !calSpec() ? specSeconds(S.spec) * 1000 : 0, barEnd: S.ext ? (b) => extClose(b, S.spec) : barCloseMs, daily,
+    cal: daily || cal, error, fmt: pxTick, ...ext };
 }
 // Texts stacked: the top messages below the legend, one NinjaTrader text box (46 px) apart; the bottom notices upward,
 // each 20 px above the one before's top line (one wrapped on a narrow chart goes up from where it is written, its last
@@ -1304,7 +3106,22 @@ function vpState(k) {
   }
   const n = vpNotice(st);
   if (n) noticeY = place(noticeY, n);
-  return { ...st, msgY, noticeY, textX, touches: st.kind === 'pvp' && st.d?.profiles ? vpTouches(k, st.d) : null };
+  return { ...st, msgY, noticeY, textX, touches: st.kind === 'pvp' && st.d?.profiles ? vpTouches(k, st.d) : null,
+    hits: st.ext ? (vpHits[k] = []) : null };
+}
+// A stock's drawn AAVP and PVP profiles (studies.js vpHit), for their hover text: the pointer over one names the bars its
+// period took (the chart's tooltip).
+const vpHits = {};
+let vpTipShown = '';
+function vpHover(pt) {
+  let tip = '';
+  if (S.ext && pt) {
+    for (const k of vpKeys()) {
+      const h = S.st[k] && !(k in S.stHidden) ? (vpHits[k] || []).find((x) => pt.x >= x.left && pt.x <= x.right && pt.y >= x.top && pt.y <= x.bottom) : null;
+      if (h && (tip = vpTierTip(baseOf(k), h.p))) break;
+    }
+  }
+  if (tip !== vpTipShown) { vpTipShown = tip; $('#chart-wrap').title = tip; }
 }
 // PVP's "until touched" ends on this chart's own bars, as NinjaTrader checks them (studies.js pvpTouches): the bars as
 // drawn, Renko bricks and Heikin Ashi bars too. Each draw asks; what was found is kept per profile (pvpTouches' memo),
@@ -1347,11 +3164,11 @@ function vpMerge(k, d, sym) {
 // The view an answer is for: replay's clock (its jumps), ETH/RTH, the settings (a changed one: the answer held and one
 // on its way are the old setting's, not noted on the bars, vpLiveNote), and for SVP the clock's zone (Session time zone
 // Chart). An answer asked for another is not this chart's.
-const vpViewKey = (k) => `${!!S.replay && S.replay.jumps} ${S.rth} ${JSON.stringify(S.vpSet[k] ?? null)}${baseOf(k) === 'prof' ? ` ${ax.zone}` : ''}`;
+const vpViewKey = (k) => `${!!S.replay && S.replay.jumps} ${S.rth || (!!S.ext && calSpec())} ${JSON.stringify(S.vpSet[k] ?? null)}${baseOf(k) === 'prof' ? ` ${ax.zone}` : ''}`;
 // One request per kind at a time; the server keeps what it built, so asking again is cheap.
 async function vpRequest(k, reset) {
   if (reset) { S.vp[k] = null; S.vpErr[k] = ''; delete vpHeld[k]; delete S.vpLive[k]; }
-  if (!S.st[k] || S.ext || !indReady(baseOf(k)) || !S.instruments[S.symbol] || !S.vpSet[k]) { S.vp[k] = null; vpPrim(k).update(); renderVpInfo(k); return; }
+  if (!S.st[k] || !indReady(baseOf(k)) || !(S.ext ? extMinutes() : S.instruments[S.symbol]) || !S.vpSet[k]) { S.vp[k] = null; vpPrim(k).update(); renderVpInfo(k); return; }
   if (vpBusy[k]) { vpBusy[k] = 'again'; return; }
   vpBusy[k] = true;
   const sym = S.symbol, h = vpHeld[k], q = new URLSearchParams({ symbol: sym, s: JSON.stringify(S.vpSet[k]) }), view = vpViewKey(k);
@@ -1361,7 +3178,9 @@ async function vpRequest(k, reset) {
     const nodev = [...h.byStart.values()].filter((p) => baseOf(k) === 'prof' && !p.dev).map((p) => p.start);
     if (nodev.length) q.set('nodev', nodev.join(','));
   }
-  if (S.rth) q.set('rth', 'true');   // an RTH chart's: its regular hours' minutes and trades, as NinjaTrader's on an RTH template
+  // an RTH chart's: its regular hours' minutes and trades, as NinjaTrader's on an RTH template; a stock's D, W and M
+  // charts too: their bars are its regular hours'
+  if (S.rth || (S.ext && calSpec())) q.set('rth', 'true');
   if (baseOf(k) === 'prof' && S.vpSet[k].SessionTimeZone === 'Chart') q.set('tz', ax.zone);   // NinjaTrader's Chart: this chart's zone
   replayUntil(q);
   if (S.replay) q.set('rid', REPLAY_RID);
@@ -1429,7 +3248,7 @@ const vpNoDev = (k) => baseOf(k) === 'prof' && vpHeld[k]?.sym === S.symbol && [.
 // Every 3 seconds, as the indicators publish OnEachTick: the forming minute and the latest trades. In replay (its clock
 // moves with the steps) only for SVP's per-bar values worked out in the background, paused too.
 function vpPoll() {
-  if (document.visibilityState === 'visible') for (const k of vpKeys()) if (S.st[k] && !S.ext && (!S.replay || vpNoDev(k))) vpRequest(k);
+  if (document.visibilityState === 'visible') for (const k of vpKeys()) if (S.st[k] && (!S.ext || extMinutes()) && (!S.replay || vpNoDev(k))) vpRequest(k);
 }
 setInterval(vpPoll, 3000);
 // A Tatanka study's line in its Studies panel: the panel is its kind's, shown under the row opened (stRow), so another
@@ -1445,6 +3264,10 @@ function renderVpInfo(k) {
   const st = vpBase(k);
   if (st?.error) { el.textContent = st.error; return; }
   if (!d) { el.textContent = 'Loading…'; return; }
+  if (S.ext && (st?.ibNote || !vpHas(st))) {   // a stock's: how its history from Interactive Brokers stands
+    el.textContent = st?.ibNote || `No bars of ${S.symbol} from Interactive Brokers here yet.`;
+    return;
+  }
   if (kind === 'aavp') {
     const p = d.profile;
     el.textContent = !p ? 'No 1-minute bars stored for this symbol yet.'
@@ -1458,8 +3281,10 @@ function renderVpInfo(k) {
     const zone = ['ExchangeTemplate', 'Central'].includes(o.SessionTimeZone) ? 'CT' : o.SessionTimeZone === 'Chart' ? ax.short : o.SessionTimeZone;
     const hours = d.hours || `${o.SessionStart}-${o.SessionEnd}`;   // the window the server ran (Use Instrument Hours: its own hours)
     el.textContent = `${d.sessions.length} session${d.sessions.length === 1 ? '' : 's'} ${hours} ${zone}${S.rth ? ' (RTH)' : ''}, from every trade stored here`
-      + (n ? `; ${n} with minutes from 1-minute bars (no trades stored then: keep the NinjaTrader add-on connected for every trade).` : '.');
+      + (S.ext ? `; from Interactive Brokers' 1-minute bars of ${S.symbol} (no trades are stored for it).`
+        : n ? `; ${n} with minutes from 1-minute bars (no trades stored then: keep the NinjaTrader add-on connected for every trade).` : '.');
   }
+  if (S.ext && kind !== 'prof') el.textContent += ' From Interactive Brokers\' bars stored here.';
 }
 
 // ---- Tatanka If/Then: the pasted block lives on the server per symbol; parsing, the active band and drawing
@@ -1471,7 +3296,7 @@ const hexA = (h) => [...hexRgb(h), h.length === 9 ? parseInt(h.slice(7), 16) / 2
 // NinjaTrader's Data series > Input series, what Price source "Input series" reads (Inputs[0][0]): the chart's bars as one
 // of NinjaTrader's price types (Close unless set), or a line of an indicator on this chart. Here this chart's own
 // setting, InputSeries: a price type, or a line on the chart by its name: an indicator's ("EMA 21", "Bollinger 14 2:
-// Upper"), the session or RTH VWAP's and the bands shown ("VWAP (RTH): +1σ"), an HTF EMA ("HTF EMA 2") or a Daily
+// Upper"), a VWAP's and the bands shown ("VWAP (RTH): +1σ", "VWAP (week): −1.5σ"), an HTF EMA ("HTF EMA 2") or a Daily
 // SMA x4 plot ("Daily SMA x4: DailySMA1").
 const IF_BAR_INPUTS = { Close: (b) => b.c, Open: (b) => b.o, High: (b) => b.h, Low: (b) => b.l, Median: (b) => (b.h + b.l) / 2,
   Typical: (b) => (b.h + b.l + b.c) / 3, Weighted: (b) => (b.h + b.l + b.c + b.c) / 4 };
@@ -1480,16 +3305,10 @@ const ifNum = (v) => (v == null || !Number.isFinite(v) ? NaN : v);
 // The lines of the studies on this chart: [name, (i) => the value at bar i], in the Studies menu's order.
 function ifStudyLines() {
   const out = [];
-  for (const w of VWAPS) {
-    if (!S.st[w.key]) continue;
-    const name = w.key === 've' ? 'VWAP (session)' : 'VWAP (RTH)', at = (i, k) => {   // as vwapPoint: k sigma off it
-      const st = S.bars[i]?.st, m = st?.[w.at], sd = st?.[w.at + 1];
-      return m == null || (k && sd == null) ? NaN : ifNum(k ? m + k * sd : m);
-    };
-    out.push([name, (i) => at(i, 0)]);
-    for (const k of [1, 2, 3]) {
-      if (S.st[`b${k}`]) out.push([`${name}: +${k}σ`, (i) => at(i, k)], [`${name}: −${k}σ`, (i) => at(i, -k)]);
-    }
+  for (const key of vwKeys()) {
+    if (!S.st[key]) continue;
+    const name = vwName(key), a = vwOf(key), line = (j) => (i) => ifNum(vwValues(key, i, a)[j][1] ?? NaN);   // its value, or NaN
+    vwValues(key, 0, a).forEach(([label], j) => out.push([j ? `${name}: ${label}` : name, line(j)]));
   }
   for (const k of instKeys('hema')) {
     if (S.st[k]) out.push([k === 'hema' ? 'HTF EMA' : `HTF EMA ${instNo(k)}`, (i) => ifNum(S.hx[k]?.vals[i])]);
@@ -1500,9 +3319,9 @@ function ifStudyLines() {
 // (from the chart's indicator list, not the built ones: a layout's page has only the list of the chart last clicked)
 function ifInputChoices() {
   const out = Object.keys(IF_BAR_INPUTS);
-  for (const c of S.indCfg || []) {
-    const lines = IND_DEFS[c.type].lines;
-    for (const [, label] of lines) out.push(ifInputName(c, label, lines.length));
+  for (const c of S.indCfg || []) {   // the lines it draws with its settings (RSI's bands only with SMA + Bollinger Bands)
+    const lines = indLinesOn(c);
+    for (const [, , label] of lines) out.push(ifInputName(c, label, lines.length));
   }
   for (const [name] of ifStudyLines()) out.push(name);
   return [...new Set(out)];
@@ -1512,8 +3331,8 @@ function ifInputValue(name, i) {
   const b = S.bars[i];
   if (!name || name in IF_BAR_INPUTS) return IF_BAR_INPUTS[name || 'Close'](b);
   for (const x of S.inds || []) {
-    const lines = IND_DEFS[x.c.type].lines, k = lines.findIndex(([, label]) => ifInputName(x.c, label, lines.length) === name);
-    if (k >= 0) return ifNum(x.vals[i]?.[k]);
+    const lines = indLinesOn(x.c), k = lines.find(([, , label]) => ifInputName(x.c, label, lines.length) === name)?.[0];
+    if (k != null) return ifNum(x.vals[i]?.[k]);
   }
   const line = ifStudyLines().find(([n]) => n === name);
   return line ? line[1](i) : b.c;
@@ -1531,6 +3350,11 @@ function ifPrice(b, src, i = S.bars.length - 1) {   // ReadPrice: b is the chart
     default: return b.c;
   }
 }
+// The block the chart shows: in bar replay the one that stood at the replay clock (the server's then; '' when none is kept
+// from before it), else the saved one. S.ifData.rows is always the saved one: the Plan tab and the dialogs edit it.
+const ifThenOf = () => (S.replay ? S.ifData?.then : null) ?? null;
+const ifBlock = () => (ifThenOf() ? ifThenOf().rows : S.ifData?.rows) ?? '';
+const ifTake = () => { S.ifRows = biasParse(ifBlock()); };
 function ifFrame() {   // no rows: NinjaTrader still draws the table's header row
   if (!S.bars.length) return null;
   const price = ifPrice(S.bars[S.bars.length - 1], S.ifSet.PriceSource);
@@ -1625,11 +3449,25 @@ const gapPrim = new GapPrimitive(() => {
 candles.attachPrimitive(gapPrim);
 
 // ---- Tatanka TPO Profile: computed on the server from the chart's bars by the ported code, drawn here ----
-const TPO_DRAWING = ['BoxTransparency', 'StartColor', 'EndColor', 'TextColor', 'PocColor', 'PolyColor', 'VaColor'];
+// drawing settings: never sent to /api/tpo (it refuses them), a change only redraws (indApply). The width ones, the POC's and
+// the VAH/VAL's price axis labels, Extend VAH/VAL (to the answer's ext_end), the stats and the 50% line (each answer has
+// every profile's high and low, and the letter profiles' stats) are this app's own.
+const TPO_DRAWING = ['BoxTransparency', 'StartColor', 'EndColor', 'TextColor', 'PocColor', 'PocAxisLabel', 'VaAxisLabel', 'PolyColor',
+  'VaColor', 'ExtendVa', 'WidthMode', 'LetterWidthBars', 'ProfileWidthPercent', 'ShowStats', 'StatsVolume', 'StatsDeltaVolume',
+  'StatsTrades', 'StatsDeltaTrades', 'StatsRange', 'ShowHalfback', 'HalfbackColor', 'HalfbackWidth', 'HalfbackStyle', 'ExtendHalfback'];
 S.tpo = null;
+S.tpoLive = null;   // the developing profile's high, low and stats between answers (tpoLivePoll)
 S.tpoError = '';
+S.tpoAlerts = {};   // symbol -> its prior POC alert as the server has it (the hello's, then each 'tpo_alerts')
+// the TPO settings that move the POC: the prior POC alert keeps the chart's (server/chartsrv/tpo_alerts.py KEYS)
+const TPO_ALERT_KEYS = ['FilterByTime', 'SessionTime', 'UseInstrumentHours', 'BlockMinutes', 'AutoRowHeight', 'TargetRows', 'RowHeightTicks', 'ShiftAtRoll'];
 const tpoPrim = new TpoPrimitive(() => ({
   tpo: S.st.tpo && isTime() && indReady('tpo') ? S.tpo : null, bars: S.bars, periodMs: specSeconds(S.spec) * 1000, set: S.tpoSet,
+  fmt: (p) => px(Math.round(p / inst().tick_size) * inst().tick_size),   // the POC's and VAH/VAL's axis tags: to the tick
+  // the stats: the developing profile's between answers, Δ HL's ticks, the Δ lines in the chart's up and down colors, on
+  // the chart's background a little see-through (read only where drawn: the stats and the 50% line's label)
+  live: S.tpoLive, tick: inst().tick_size,
+  get up() { return C.up; }, get down() { return C.down; }, get bg() { return hex6(S.cs.bg) ? `${rgbPrefix(S.cs.bg)}0.75)` : ''; },
 }));
 candles.attachPrimitive(tpoPrim);
 
@@ -1666,7 +3504,7 @@ function amtRoomCheck() {
   // (following the latest bars), or put there now (the library moves it on its next frame: the range read here is still
   // the old one).
   const pct = S.cs.rightUnit === 'pct', moved = !load && !!was && (was[0] !== now[0] || was[1] !== now[1]);
-  const set = (S.st.amt || S.st.ifthen || S.st.dsma || pct) && amtLayout(!load && !!was && was[0] === now[0] && was[1] !== now[1], pct && (load || moved) ? load || !!was[2] : null);
+  const set = (S.st.amt || S.st.ifthen || S.st.dsma || pct || (S.indRoom && load)) && amtLayout(!load && !!was && was[0] === now[0] && was[1] !== now[1], pct && (load || moved) ? load || !!was[2] : null);
   const r = pct && !set && ts.getVisibleLogicalRange(), n = S.bars.length;
   now[2] = pct && (set || (!!r && n > 0 && Math.abs(r.to - (n - 1) - ts.options().rightOffset) * now[1] < Math.max(4, now[1] / 2)));
 }
@@ -1691,6 +3529,11 @@ function amtLayout(zoomed = false, follow = null) {
     const fs = { Tiny: 10, Small: 12, Large: 18 }[S.dsmaSet.LabelSize] || 14;
     ro = Math.max(ro, S.dsmaSet.LabelOffset + Math.ceil((fs * 9) / chart.timeScale().options().barSpacing));
   }
+  const orRoom = S.orRun?.room;   // the opening ranges' and session levels' labels right of the last bar (orRender)
+  if (orRoom) ro = Math.max(ro, Math.ceil(orRoom / chart.timeScale().options().barSpacing));
+  if (S.indRoom) ro = Math.max(ro, Math.ceil(S.indRoom / chart.timeScale().options().barSpacing + 0.5));   // the indicators' level names (indNamesRoom)
+  const ixRoom = S.st.lvidx ? S.ix?.room : 0;   // ES levels on SPX's (ixRender)
+  if (ixRoom) ro = Math.max(ro, Math.ceil(ixRoom / chart.timeScale().options().barSpacing));
   // at most about a third of the bars in view: set in bars, zooming in pushed the last bars to the left edge and off it
   // (footprint's wide bars: the last at the legend); the labels further right show again zoomed out
   const view = chart.timeScale().getVisibleLogicalRange();
@@ -1800,8 +3643,8 @@ const AMT_FS = { tiny: 10, small: 12, large: 18, huge: 24 };
 let amtDashAt = '', amtMeasure = null;
 function placeAmtDash() {
   const el = $('#amt-dash'), warn = $('#amt-warn'), d = S.amt;
-  const left = chart.priceScale('left').width(), W = chart.timeScale().width(), H = chart.paneSize(0).height;
-  let at = `${left} ${W} ${H} ${warn.hidden}`, dwin = '';
+  const left = chart.priceScale('left').width(), W = chart.timeScale().width(), H = ppSize().height, top = ppTop();
+  let at = `${left} ${W} ${H} ${top} ${warn.hidden}`, dwin = '';
   if (!el.hidden && d) {
     const narrow = W < 520;   // a phone: smaller, and below the legend's two lines
     const pill = narrow && !el.querySelector('.rows').children.length;
@@ -1820,7 +3663,7 @@ function placeAmtDash() {
       if (room >= (pill ? w : 200)) { below = 4; w = Math.min(w, room); }
     }
     const x = Math.max(left, left + (pos.includes('Left') ? 10 : W - w - (narrow ? 6 : 10)));
-    const y = pos.includes('Bottom') ? H - h - 55 : pos.includes('Middle') ? (H - h) / 2 : below;
+    const y = top + (pos.includes('Bottom') ? H - h - 55 : pos.includes('Middle') ? (H - h) / 2 : below);
     el.classList.toggle('pill', pill);
     // (the legend sits 8 px in: its row ends 8 px before the table)
     if (!narrow && !pos.includes('Left') && !pos.includes('Bottom') && !pos.includes('Middle')) dwin = `min(100%, ${Math.max(120, x - 16)}px)`;
@@ -1835,7 +3678,7 @@ function placeAmtDash() {
   if (at === amtDashAt) return;
   amtDashAt = at;
   $('#dwin').style.maxWidth = dwin;
-  Object.assign(warn.style, { left: `${left + 10}px`, top: `${H - 64}px`, width: `${Math.max(0, W - 20)}px`, maxHeight: '64px' });
+  Object.assign(warn.style, { left: `${left + 10}px`, top: `${top + H - 64}px`, width: `${Math.max(0, W - 20)}px`, maxHeight: '64px' });
 }
 $('#amt-dash').onclick = () => {
   const c = !$('#amt-dash').classList.contains('collapsed');
@@ -1908,6 +3751,7 @@ async function loadInd() {
   const heard = indHeard = [];
   try { S.ind = await api('GET', '/api/indicators'); } catch { return; } finally { if (indHeard === heard) indHeard = null; }
   heard.forEach(indSaved);
+  if (S.fillsFor && !S.fillsFor.startsWith(`${fillSyms()} `)) fillsSchedule(0);   // the micros of this chart's symbol weren't known yet
   indCache();
   indApply();
   indDlg.refresh();
@@ -1931,7 +3775,7 @@ async function indPutSymbol(key, values, sym = S.symbol) {
   indSymbolSaved(key, indSym(key, sym), await api('PUT', `/api/indicators/${key}/${sym}`, values));
   if ('RowsBlock' in values && sym === S.symbol) {
     S.ifData = { ...(S.ifData || {}), rows: values.RowsBlock, updated: Date.now() };
-    S.ifRows = biasParse(values.RowsBlock);
+    ifTake();
     renderPlanIf(true);
   }
   indCache();
@@ -1957,6 +3801,7 @@ function indApply(was = indSnap()) {
   ifPrim.update();
   renderIfInfo();
   instKeys('lines').forEach((k) => { llPrimOf(k).update(); renderLlInfo(k); });
+  if (S.ix && JSON.stringify(ixSet()) !== JSON.stringify(S.ix.set)) ixSync();   // ES levels on SPX's (this chart's)
   legend(S.lastBar);
 }
 function renderTatankaMenu() {
@@ -1977,7 +3822,7 @@ let tpoBusy = false, tpoAgain = false;
 // it from the regular-hours bars (rth; left out on all hours, as an older server takes the request), and an answer
 // asked for the other hours is not this chart's. Gap Analysis and HTF EMA ask the same way.
 async function tpoRequest(reset) {
-  if (reset) { S.tpo = null; S.tpoError = ''; }
+  if (reset) { S.tpo = null; S.tpoLive = null; S.tpoError = ''; }
   if (!S.st.tpo || !tpoSpecOk() || !S.instruments[S.symbol] || !indReady('tpo')) { S.tpo = null; tpoPrim.update(); renderTpoInfo(); return; }
   if (tpoBusy) { tpoAgain = true; return; }
   tpoBusy = true;
@@ -1988,7 +3833,7 @@ async function tpoRequest(reset) {
   replayUntil(q);
   try {
     const d = await api('GET', `/api/tpo?${q}`);
-    if (key === studyView() && S.st.tpo) { S.tpo = d; S.tpoError = ''; }
+    if (key === studyView() && S.st.tpo) { S.tpo = d; S.tpoLive = null; S.tpoError = ''; }
   } catch (e) {
     S.tpo = null;
     S.tpoError = e.message;
@@ -1999,7 +3844,27 @@ async function tpoRequest(reset) {
   renderTpoInfo();
   if (tpoAgain) { tpoAgain = false; tpoRequest(); }
 }
+// The developing profile's stats (a Tatanka Charts addition) between answers, as they trade: every 3 seconds, as the
+// volume profiles ask, while they are drawn, /api/tpo/live for its window (the answer's win: the bars it takes, the
+// forming one's too while it is in the session). Its high and low move with the chart's own bars too (tpoHl).
+let tpoLiveBusy = false;
+async function tpoLivePoll() {
+  const d = S.tpo, p = d?.profiles?.at(-1);
+  if (tpoLiveBusy || document.visibilityState !== 'visible' || !S.st.tpo || !p?.live || !p.win || !p.stats || !tpoStatsOn(S.tpoSet)) return;
+  tpoLiveBusy = true;
+  const key = studyView(), q = replayUntil(new URLSearchParams({ symbol: S.symbol, start: String(p.win[0]), end: String(p.win[1]) }));
+  try {
+    const r = await api('GET', `/api/tpo/live?${q}`);
+    if (S.tpo === d && key === studyView()) { S.tpoLive = r; tpoPrim.update(); }
+  } catch { /* the next answer has them */ } finally {
+    tpoLiveBusy = false;
+  }
+}
+setInterval(tpoLivePoll, 3000);
 function renderTpoInfo() {
+  const a = S.tpoAlerts?.[S.symbol];   // the symbol's prior POC alert: its box, and what it watches (tpoAlertText)
+  $('#tpo-alert').checked = !!a?.on;
+  $('#tpo-alert-info').textContent = S.st.tpo && a?.on ? tpoAlertText(a) : '';
   const el = $('#tpo-info');
   if (!S.st.tpo) { el.textContent = ''; return; }
   if (!tpoSpecOk()) { el.textContent = 'Needs a minute or hour chart.'; return; }
@@ -2010,6 +3875,52 @@ function renderTpoInfo() {
   const hours = d?.session ?? (S.tpoSet.UseInstrumentHours === false ? S.tpoSet.SessionTime : ownHours(S.tpoSet.SessionTime));
   el.textContent = !d ? 'Loading…' : step ? `Rows ${px(step)} (${Math.round(step / t)} ticks), ${d.minutes}-minute bars, ${hours} CT.` : 'Waiting for bars.';
 }
+
+// The prior POC alert (a Tatanka Charts addition, server/chartsrv/tpo_alerts.py): each symbol's, run on the server on the
+// bars, hours and TPO settings of the chart it was switched on from (the settings that move the POC: TPO_ALERT_KEYS), so
+// it alerts with no chart open. The Studies panel says what it watches, and when this chart's bars or settings are not
+// the ones it runs on.
+const tpoMinutes = () => ((m) => (m ? Number(m[1]) * (m[2] === 'h' ? 60 : 1) : null))(/^(\d+)([mh])$/.exec(S.spec || ''));
+const TPO_ALERT_MAX = 1440;   // the alert runs on minute and hour charts up to 24 hours (the server's MAX_MINUTES)
+const tpoAlertOk = () => tpoSpecOk() && tpoMinutes() <= TPO_ALERT_MAX;   // this chart can switch it on
+const tpoAlertRth = (sym = S.symbol) => !!S.rth && !!S.instruments[sym]?.rth;
+let tpoAlertsHeard = 0;   // 'tpo_alerts' messages heard: one that came while a PUT was out is newer than its answer
+// whether the alert runs on this chart's bars, hours and TPO settings (they move the POC it watches)
+const tpoAlertHere = (a) => (a.minutes === tpoMinutes() && !!a.rth === tpoAlertRth()
+  && TPO_ALERT_KEYS.every((k) => JSON.stringify(a.set?.[k]) === JSON.stringify(S.tpoSet[k])));
+function tpoAlertText(a) {
+  const bars = `${a.minutes >= 60 && a.minutes % 60 === 0 ? `${a.minutes / 60}-hour` : `${a.minutes}-minute`}${a.rth ? ' RTH' : ''} bars`;
+  const where = a.session ? `${a.session} CT` : 'Globex day';   // Filter by Time off: one profile per 17:00-16:00 CT day
+  const next = a.next ? `${fmtHM.format(a.next)} CT ${fmtDay.format(a.next)}` : '';
+  const watch = a.poc != null
+    ? `Alert on: watching the prior POC ${px(a.poc)} (${fmtDay.format(a.to)} session, ${where}), ${bars}.${next ? ` Next: after ${next}.` : ''}`
+    : a.paused   // a contract roll: the prior session is the old contract's, off by the spread
+      ? `Alert on, paused after the contract roll: the prior session's POC is the old contract's price. It watches the next session's POC${next ? `, from ${next}` : ''}.`
+      : `Alert on, no prior POC yet: ${a.why || 'working it out'}.`;
+  // a chart that can't switch it on (1D, tick, range, seconds, over 24 hours) says what it runs on; one that can, when
+  // its bars or TPO settings are not the ones it runs on
+  if (!tpoAlertOk()) return `${watch} It runs on the ${bars} of the chart it was switched on from.`;
+  return watch + (indReady('tpo') && !tpoAlertHere(a) ? ' It runs on another chart\'s bars or TPO settings: switch it off and on here for this chart\'s.' : '');
+}
+// The PUT's body: off, or on with this chart's bars, hours and TPO settings. An Error saying why this chart can't.
+function tpoAlertBody(on, sym = S.symbol) {
+  if (!S.instruments[sym]) throw new Error(`The TPO alert is each instrument's and ${sym} is not one`);
+  if (!on) return { on };
+  if (!tpoSpecOk()) throw new Error('The TPO alert needs a minute or hour chart');
+  if (tpoMinutes() > TPO_ALERT_MAX) throw new Error(`The TPO alert runs on minute and hour charts up to 24 hours (this one is ${S.spec})`);
+  if (!indReady('tpo')) throw new Error('Settings are still loading');
+  return { on, minutes: tpoMinutes(), rth: tpoAlertRth(sym), set: Object.fromEntries(TPO_ALERT_KEYS.map((k) => [k, S.tpoSet[k]])) };
+}
+$('#tpo-alert').onchange = async (e) => {
+  const on = e.target.checked, sym = S.symbol;
+  try {
+    const body = tpoAlertBody(on, sym);
+    const n = tpoAlertsHeard, a = await api('PUT', `/api/tpo/alerts/${encodeURIComponent(sym)}`, body);
+    if (n === tpoAlertsHeard) S.tpoAlerts[sym] = a;   // else every page heard it already, and maybe the POC it watches
+    toast(on ? `TPO prior POC alert on for ${sym}` : `TPO prior POC alert off for ${sym}`);
+  } catch (err) { e.target.checked = !on; fail(err); }
+  renderTpoInfo();   // the box too: as the server has it now
+};
 
 // ---- Gap Analysis: RTH start and end are NinjaTrader's HHmmss numbers (83000 = 08:30:00 CT) ----------------------------
 const hhmm = (v) => String(Math.floor(v / 100)).padStart(4, '0');
@@ -2437,26 +4348,28 @@ function renderDsmaInfo() {
 // ifHeard: blocks broadcast for the open symbol; ifAsked: in replay, the clock asked for and the answer's today
 let ifFetched = 0, ifHeard = 0, ifReq = 0, ifAsked = null;
 // In replay the daily ATR is the one as it stood at the replay clock: asked again when the clock reaches another trade
-// date, and each minute until that day's first trade is in (before it, the ATR is the day's before the last one).
+// date, and each minute until that day's first trade is in (before it, the ATR is the day's before the last one). The
+// plan too: asked again when the clock reaches the time the next version of it was saved.
 function ifStale() {
   const a = ifAsked, at = S.replay.at;
-  return !a || tradeDate(at) !== tradeDate(a.at) || (a.today === false && Math.floor(at / 60e3) > Math.floor(a.at / 60e3));
+  return !a || tradeDate(at) !== tradeDate(a.at) || (a.today === false && Math.floor(at / 60e3) > Math.floor(a.at / 60e3))
+    || (a.next != null && at >= a.next);
 }
 async function ifRequest() {
   if (!S.instruments[S.symbol] || !indReady('ifthen')) { renderIfInfo(); return; }
   const sym = S.symbol, was = S.ifData, heard = ifHeard, req = ++ifReq;   // only the newest answer: the latest clock's
-  const asked = ifAsked = S.replay ? { at: S.replay.at, today: null } : null;
+  const asked = ifAsked = S.replay ? { at: S.replay.at, today: null, next: null } : null;
   ifFetched = Date.now();
   try {
     const rth = S.rth, q = replayUntil(new URLSearchParams({ atr: S.ifSet.AtrLength }));
     if (rth) q.set('rth', 'true');
     const d = await api('GET', `/api/ifthen/${sym}?${q}`);
     if (req !== ifReq || sym !== S.symbol || rth !== S.rth) return;
-    if (asked) asked.today = d.today;
+    if (asked) Object.assign(asked, { today: d.today, next: d.then?.next ?? null });
     // a block broadcast while this was answered: the answer may have been read before it was saved
     const late = ifHeard !== heard && S.ifData;
     S.ifData = late ? { ...d, rows: late.rows, updated: late.updated } : d;
-    S.ifRows = biasParse(S.ifData.rows);
+    ifTake();
   } catch (e) {
     if (req === ifReq) { $('#if-info').textContent = e.message; ifAsked = null; }   // replay: asked again at the next bar
     return;
@@ -2472,10 +4385,15 @@ function renderIfInfo() {
   if (!S.st.ifthen) { el.textContent = ''; return; }
   const f = ifFrame(), d = S.ifData;
   if (!d) { el.textContent = 'Loading…'; return; }
-  if (!S.ifRows.length) { el.textContent = d.rows ? 'No valid rows: use BIAS|LO|HI|TEXT, one band per line.' : `No block for ${S.symbol}: paste it on the Plan tab.`; return; }
+  if (!S.ifRows.length) {
+    el.textContent = ifBlock() ? 'No valid rows: use BIAS|LO|HI|TEXT, one band per line.'
+      : ifThenOf() ? `No plan kept for ${S.symbol} from before the replay's time.` : `No block for ${S.symbol}: paste it on the Plan tab.`;
+    return;
+  }
   const act = f && f.active >= 0 ? `now in ${biasRange(S.ifRows[f.active])}` : '';
   const input = S.ifSet.PriceSource === 'Input series' ? ` Price: ${S.ifSet.InputSeries || 'Close'}${ifInputKnown() ? '' : ' (not on this chart: Close)'}.` : '';
-  el.textContent = `${S.ifRows.length} bands${act ? `, ${act}` : ''}. Daily ATR(${S.ifSet.AtrLength}) ${d.atr != null ? px(d.atr) : 'needs more days'}.${input}`;
+  const was = ifThenOf(), then = was ? ` The plan as saved ${ax.full.format(was.saved)} ${zs(was.saved)}, the one that stood at the replay's time.` : '';
+  el.textContent = `${S.ifRows.length} bands${act ? `, ${act}` : ''}.${then} Daily ATR(${S.ifSet.AtrLength}) ${d.atr != null ? px(d.atr) : 'needs more days'}.${input}`;
 }
 const ifInputKnown = (name = S.ifSet.InputSeries) => !name || ifInputChoices().includes(name);
 
@@ -2576,18 +4494,57 @@ function renderPlanIf(fill = true) {
   // a box holding another symbol's block (the chart switched since) is replaced, edited or not; empty until this one's
   const other = !!box.dataset.sym && box.dataset.sym !== S.symbol;
   if ((d || other) && fillBox(box, d?.rows || '', fill || other)) box.dataset.sym = S.symbol;
-  $('#pl-if-msg').textContent = !d ? '' : `${S.ifRows.length} bands${d.updated ? `, saved ${ax.full.format(d.updated)} ${zs(d.updated)}` : ''}`;
+  const sure = $('#pl-if-save').dataset.sure;   // Save armed for another symbol or other rows: back to plain Save
+  if (sure && sure !== `${S.symbol}\n${box.value}`) ifSaveDisarm();
+  if (!$('#pl-if-save').dataset.sure) $('#pl-if-msg').textContent = !d ? '' : `${biasParse(d.rows).length} bands${d.updated ? `, saved ${ax.full.format(d.updated)} ${zs(d.updated)}` : ''}${
+    !ifThenOf() ? '' : ifThenOf().saved ? `. The replay shows the plan saved ${ax.full.format(ifThenOf().saved)} ${zs(ifThenOf().saved)}` : '. No plan is kept from before the replay\'s time, so the chart shows none'}`;
   $('#pl-if-alert').hidden = !S.instruments[S.symbol];   // alerts run on a live future's trades
 }
 $('#pl-if').oninput = markDirty;
+// The rows' prices against the chart's: the middle of the bands' edges (an open end, 0 or 9999999, left out) more than
+// 1.5 times off the symbol's last price is another market's plan (NQ's rows pasted on the ES chart, which Save would
+// keep as ES's plan in place of its own). { mid, last, like }: like, the live future whose last price is within 20% of
+// the middle (the shortest name: NQ before MNQ), else null; null when the prices fit or either is unknown.
+function ifOtherPrices(text, sym) {
+  const v = biasParse(text).flatMap((r) => [r.Low, r.High]).filter((x) => x > 0 && x < 1e6).sort((a, b) => a - b);
+  const q = (s) => S.quotes?.[wlKey(s, S.instruments)]?.last;
+  const last = q(sym) > 0 ? q(sym) : S.bars?.at(-1)?.c;
+  if (!v.length || !(last > 0)) return null;
+  const mid = v[v.length >> 1], off = (a, b) => Math.abs(Math.log(a / b));
+  if (off(mid, last) < Math.log(1.5)) return null;
+  const like = Object.keys(S.instruments || {}).filter((s) => s !== sym && q(s) > 0 && off(mid, q(s)) < Math.log(1.2))
+    .sort((a, b) => a.length - b.length)[0] || null;
+  return { mid, last, like };
+}
+// Save armed: the box's rows look like another market's. The next Save of the same rows on the same symbol saves them;
+// an edit, another symbol or a save goes back to plain Save.
+function ifSaveArm(o) {
+  const btn = $('#pl-if-save'), msg = $('#pl-if-msg'), sym = S.symbol;
+  const n = (x) => x.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  btn.dataset.sure = `${sym}\n${$('#pl-if').value}`;
+  btn.textContent = `Save to ${sym} anyway`;
+  msg.textContent = `These rows' prices (around ${n(o.mid)}) look like ${o.like ? `${o.like}'s` : "another market's"}, not ${sym}'s (${n(o.last)}). Saving here replaces ${sym}'s plan.${o.like ? ` Open ${o.like} to save them as ${o.like}'s.` : ''}`;
+  msg.classList.add('bad');
+  toast(`${sym}: these If/Then rows look like ${o.like ? `${o.like}'s` : "another market's"} prices. Not saved.`, 6000);
+}
+function ifSaveDisarm() {
+  const btn = $('#pl-if-save');
+  delete btn.dataset.sure;
+  btn.textContent = 'Save';
+  $('#pl-if-msg').classList.remove('bad');
+}
 $('#pl-if-save').onclick = async () => {
-  const ta = $('#pl-if');
+  const ta = $('#pl-if'), sure = $('#pl-if-save').dataset.sure === `${S.symbol}\n${ta.value}`;
+  const off = !sure && ifOtherPrices(ta.value, S.symbol);
+  if (off) { ifSaveArm(off); return; }
+  if ($('#pl-if-save').dataset.sure) ifSaveDisarm();
   try {
-    const d = await api('PUT', `/api/ifthen/${S.symbol}`, { rows: ta.value });
+    const plan = { rows: ta.value };
+    const d = await api('PUT', `/api/ifthen/${S.symbol}`, plan);
     delete ta.dataset.dirty;
     S.ifData = { ...(S.ifData || {}), ...d };
-    S.ifRows = biasParse(d.rows);
-    toast(`If/Then saved for ${S.symbol}: ${S.ifRows.length} bands`);
+    ifTake();
+    toast(`If/Then saved for ${S.symbol}: ${biasParse(d.rows).length} bands`);
     if (!S.st.ifthen) setStudy('ifthen', true);
   } catch (e) { fail(e); }
   amtLayout();
@@ -2595,6 +4552,7 @@ $('#pl-if-save').onclick = async () => {
   renderPlanIf(false);
   renderIfInfo();
 };
+$('#pl-if').addEventListener('input', () => { if ($('#pl-if-save').dataset.sure) { ifSaveDisarm(); renderPlanIf(false); } });
 // alerts on this plan, as it changes. The alert reads the saved plan: a paste not saved yet is saved first (as Save),
 // so the dialog lists the rows in the box; not saved (an error, shown), no dialog
 $('#pl-if-alert').onclick = async () => {
@@ -2786,11 +4744,19 @@ function indAdapter(key) {
 const indDlg = createIndicatorsDialog({
   root: $('#ind-dlg'), local, toast, fail: (e) => fail(e), symbol: () => S.symbol, ask: (o) => ask(o),
   templates: () => templates,   // NinjaTrader's "Save as template", on every device (defined further down)
-  adapters: () => indOrder().filter((k) => (k === 'amt' ? S.amtServer.schema : S.ind.schema[baseOf(k)])).map(indAdapter),
-  allCharts: (key, freeze) => studyAll(key, freeze),
+  adapters: () => [...indOrder().filter((k) => (k === 'amt' ? S.amtServer.schema : S.ind.schema[baseOf(k)])).map(indAdapter),
+    ...vwKeys().filter((k) => S.st[k] || k in S.stHidden).map(vwAdapter),   // the chart's VWAPs
+    ...orKeys().filter((k) => S.st[k] || k in S.stHidden).map(orAdapter),   // its opening ranges and session levels
+    ...(S.st.fp !== 'off' || 'fp' in S.stHidden ? [fpAdapter()] : []),   // the footprint
+    ...(S.st.lvidx || 'lvidx' in S.stHidden ? [ixAdapter()] : []),   // ES levels on SPX
+    ...S.indCfg.map((c) => indStdAdapter(c.id)).filter(Boolean)],   // then the chart's standard indicators, each copy
+  allCharts: (key, freeze) => (freeze?.std ? indsAllCharts(freeze) : freeze?.or ? orAllCharts(freeze) : freeze?.vw ? vwAllCharts(freeze)
+    : studyAll(key, freeze)),
 });
+$('#ind-dlg .ind-left .hint').textContent = "The box shows or hides it on the chart. Settings are each chart's own (on every device): "
+  + "the Tatanka indicators start at NinjaTrader's defaults, the others (EMA, RSI, MACD...) at this app's. Apply to all charts puts them on every chart.";
 function openInd(key) {
-  if (!S.amtServer.schema && !indReady('tpo')) { toast('Settings are still loading'); return; }
+  if (!/^(ind|vw):|^(fp|lvidx)$/.test(key || '') && !S.amtServer.schema && !indReady('tpo')) { toast('Settings are still loading'); return; }
   openSt(false);
   indDlg.open(true, key);
 }
@@ -2934,6 +4900,7 @@ async function olderLoad(visible) {
     if (again) Object.assign(first, again, { seq: first.seq });   // (drawn with them)
     if (bars.length) olderPrepend(bars);
     else if (again) barsRedraw(0);
+    if (d.approx && bars.length) o.approxTo ??= bars.at(-1).t;   // the newest of them (export.js: a file with them says so)
     if (d.approx && !o.toldApprox) { o.toldApprox = true; toast(`Some older ${spec} bars are built from 1-minute bars: no trades are stored for those days`); }
     if (!d.more && !o.toldEnd) {
       o.toldEnd = true;
@@ -3044,14 +5011,12 @@ function applyHistory(m) {
     const to = Math.min(backView ?? Infinity, backAnchor ?? Infinity);
     const atEnd = () => { const r = chart.timeScale().getVisibleLogicalRange(); return !!r && r.to >= S.bars.length - 2; };
     olderUntil(() => S.bars[0].t <= to, () => { if (backView != null && atEnd()) viewApply(want); if (backAnchor != null) drawAvwap(); },
-      () => {   // the anchor not reached: not again on each load, if the chart is full or the stored history ended
-        const o = S.older, ended = !!o && !o.more && !o.waiting;   // (not when NinjaTrader didn't answer, or an error)
-        if (backAnchor != null && S.bars[0]?.t > backAnchor && (S.bars.length >= OLDER_MAX || ended)) avwapFar.add(akey);
-      });
+      () => avwapMissed(backAnchor, akey));
   }
   if (S.goTo) { const go = S.goTo; S.goTo = null; if (go.sym === S.symbol) goToTime(go.ms); }   // a journal trade on another symbol
   if (ax.pick === 'exchange' && exch().tz !== ax.zone) setChartZone('exchange', false);   // another exchange's clock
   cmpLoad();
+  ixSync();   // ES levels on SPX: its days, from the first bar
   loadNote('');   // loaded: the legend says the source
   header();
 }
@@ -3127,7 +5092,7 @@ function applyBars(m) {
   }
   if (S.cs.plAuto && S.cs.plOpacity < 100) priceLineLayout();   // the bar turned: the line's color with it
   if (S.bars.length > S.barCap + 1000) trimBars();
-  if (anchorMs() != null) drawAvwap();
+  if (anchorMs() != null) drawAvwap(true);
   indsUpdate();
   if (closed && S.st.tpo) tpoRequest();
   if (closed && S.st.fp !== 'off' && S.bars.length > 1) {   // every bar the message closed: one print can close several
@@ -3145,6 +5110,7 @@ function applyBars(m) {
     if (closed && (S.replay ? ifStale() : Date.now() - ifFetched > 300_000)) ifRequest();   // the daily ATR rolls once a day
   }
   cmpTail();
+  if (closed && S.st.lvidx) ixSync();   // a new bar: the day still to open moves onto it at its open
   if (!S.hovering) legend(S.lastBar);
   header();
 }
@@ -3194,7 +5160,7 @@ function setChartZone(v, store = true) {
   for (const k of vpKeys()) if (S.st[k] && baseOf(k) === 'prof' && S.vpSet[k]?.SessionTimeZone === 'Chart') vpRequest(k, true);   // its window is in this zone
   if (anchorMs() != null) drawAvwap();
   if (tapeOpen()) tapeLoad();
-  if (journalOpen()) journalLoad();
+  if (typeof journalLoad === 'function' && journalOpen()) journalLoad();
   drawings.update();
   chart.applyOptions({ timeScale: { tickMarkFormatter: (t, k) => axTick(t, k) }, localization: { timeFormatter: (t) => axTime(t) } });   // new: labels drawn again
   if (!isTime() || !S.bars.length) return;
@@ -3238,14 +5204,33 @@ function dataWindow(b) {
   const cells = [['O', px(b.o)], ['H', px(b.h)], ['L', px(b.l)], ['C', px(b.c), dir],
     ...(chg == null ? [] : [['', `${chg > 0 ? '+' : ''}${px(chg)} (${chg > 0 ? '+' : ''}${(chg / Math.abs(prev.c) * 100).toFixed(2)}%)`, dir]]),
     ['R', px(b.h - b.l)], ...(b.v ? [['V', shortNum(b.v)]] : []), ...(b.d != null && !S.ext ? [['Δ', `${b.d > 0 ? '+' : ''}${shortNum(b.d)}`, b.d > 0 ? 'up' : b.d < 0 ? 'down' : '']] : []),
-    ...(i >= 0 && !S.ext ? vpDataCells(i) : [])];
-  el.replaceChildren(...cells.map(([k, v, c]) => {
+    ...(i >= 0 && !S.ext ? [...vwDataCells(i), ...avDataCells(i), ...orDataCells(i), ...vpDataCells(i)] : []), ...(i >= 0 && S.ext ? ixDataCells(i) : []),
+    ...(i >= 0 && S.inds?.length ? indDataCells(i) : [])];
+  el.replaceChildren(...cells.map(([k, v, c, color, sep]) => {
     const s = document.createElement('span');
+    if (sep) s.className = 'dw-pane';
     if (k) { const ki = document.createElement('i'); ki.textContent = k; s.append(ki); }
     const vv = document.createElement('b'); vv.textContent = v; if (c) vv.className = c;
+    if (color) vv.style.color = color;
     s.append(vv);
     return s;
   }));
+}
+
+// The standard indicators' values at bar i for the data window, pane by pane as the chart has them, from the top (the
+// price pane in its place; each other pane's first cell marked: dw-pane), its copies in their header's order; each
+// copy's name and first line's value, then its other lines' with their names, each in its line's color. Hidden ones
+// are left out.
+function indDataCells(i) {
+  const out = [], lib = (x) => x.at.lib ?? x.at.pane, list = S.inds.filter((x) => x?.at && !x.c.hidden).sort((a, b) => lib(a) - lib(b) || a.at.k - b.at.k);
+  let pane = pp();   // the last one's
+  for (const x of list) {
+    const v = x.vals[i], parts = v ? indValueParts(x, v, x.vals[i - 1], true) : [];
+    if (!parts.length) continue;
+    out.push([indTitle(x.c), parts[0][0], '', parts[0][1], lib(x) !== pane], ...parts.slice(1).map(([t, col, label]) => [label, t, '', col]));
+    pane = lib(x);
+  }
+  return out;
 }
 
 // ---- the studies in the legend, as TradingView's: a row each with its values (at the bar under the crosshair).
@@ -3257,12 +5242,14 @@ function legendRows(b) {
   const rows = [];
   for (const it of stCat()) {
     if (it.ind || it.cs) continue;   // indicators: a row per one added, below; the price line is the chart's
+    if (it.anchor) { rows.push(...avLegendRows()); continue; }
     if (it.key in S.stHidden) { rows.push({ id: it.id, text: it.name, hidden: true }); continue; }
     if (!stOn(it)) continue;
+    if (isVw(it.id)) { rows.push(vwLegendRow(it.id)); continue; }
+    if (isOr(it.id)) { rows.push(orLegendRow(it.id)); continue; }
+    if (it.id === 'lvidx') { rows.push(ixLegendRow()); continue; }
     let text = it.name, color = '';
-    if (it.id === 've') { text = 'VWAP (session)'; if (b?.st?.[0] != null) text += ` ${px(b.st[0])}`; color = '#ffb300'; }
-    else if (it.id === 'vr') { text = 'VWAP (RTH)'; if (b?.st?.[2] != null) text += ` ${px(b.st[2])}`; }
-    else if (baseOf(it.id) === 'hema') {
+    if (baseOf(it.id) === 'hema') {
       const vals = hemaOf(it.id).vals, v = vals.length ? at(vals) : NaN;
       text = `${hemaTitle(it.id)}${Number.isFinite(v) ? ` ${pxTick(v)}` : ''}`;
       color = hemaStyle(it.id).color;
@@ -3275,18 +5262,42 @@ function legendRows(b) {
     }
     else if (VP_KINDS.includes(baseOf(it.id))) { const st = vpBase(it.id); if (st) text = vpTitle(st); }
     else if (TATANKA_SET.includes(it.id)) text = `Tatanka ${it.name.replace(/^Tatanka /, '')}`;
-    rows.push({ id: it.id, text, color, eye: !it.anchor });
+    rows.push({ id: it.id, text, color });
   }
-  S.inds.forEach((x, n) => {
-    if (IND_DEFS[x.c.type].pane === true) return;
-    const v = at(x.vals) || [], one = LEGACY_PLOTS.has(x.c.type) || IND_DEFS[x.c.type].lines.length < 2;
-    if (one || x.c.hidden) rows.push({ id: `ind:${n}`, text: `${indTitle(x.c)} ${x.c.hidden ? '' : indFormat(x.c, v[0])}`, color: x.color, hidden: !!x.c.hidden, eye: true });
-    else rows.push({ id: `ind:${n}`, text: indTitle(x.c), eye: true, parts: [[indTitle(x.c), ''], ...indValueParts(x, v).map(([t, c]) => [` ${t}`, c])] });
+  return [...rows, ...indLegendRows()];
+}
+// The standard indicators' rows on the price pane (one in an indicator pane has its pane's header: paneHds), a
+// free-data chart's too; tip: a Wait-off copy's forming bar estimated (htfNote), in the row's tooltip.
+function indLegendRows() {
+  const rows = [];
+  S.inds.forEach((x) => {
+    if (x.at ? x.at.pane > 0 : IND_DEFS[x.c.type].pane === true) return;
+    const n = S.hoverIdx >= 0 && S.hoverIdx < x.vals.length ? S.hoverIdx : x.vals.length - 1, v = x.vals[n] || [];
+    const parts = indValueParts(x, v, x.vals[n - 1]), id = `ind:${x.c.id}`, why = indMore('why', x.c.tf ? htfWhy(x.c) : '', x, v), tip = htfNote(x.c);
+    if (x.c.hidden) rows.push({ id, text: `${indTitle(x.c)} `, color: x.color, hidden: true, eye: true });
+    else if (why) rows.push({ id, text: `${indTitle(x.c)} ${why}`, eye: true, parts: [[indTitle(x.c), x.color], [` ${why}`, C.dim]] });   // (drawn: none)
+    else if (IND_DEFS[x.c.type].lines.length < 2) rows.push({ id, text: `${indTitle(x.c)} ${parts[0]?.[0] ?? '–'}`, color: parts[0]?.[1] || x.color, eye: true, tip });
+    else rows.push({ id, text: indTitle(x.c), eye: true, tip, parts: [[indTitle(x.c), ''], ...parts.map(([t, c]) => [` ${t}`, c])] });
   });
   return rows;
 }
+// A VWAP: its name and value in its line's color, then each band's that is on in its own (at the crosshair).
+function vwLegendRow(key) {
+  const i = S.hoverIdx >= 0 && S.hoverIdx < S.bars.length ? S.hoverIdx : S.bars.length - 1, name = vwName(key);
+  const [[, v, color], ...bands] = vwValues(key, i);
+  if (v == null) return { id: key, text: name, eye: true, parts: [[name, color]] };   // (RTH, outside its hours)
+  return { id: key, text: name, eye: true, parts: [[`${name} ${px(v)}`, color], ...bands.map(([, x, c]) => [` ${x == null ? '–' : px(x)}`, c])] };
+}
+// Each anchored VWAP: its name, then its VWAP's and shown bands' values at the crosshair, each in its line's color.
+function avLegendRows() {
+  const i = S.hoverIdx >= 0 && S.hoverIdx < S.bars.length ? S.hoverIdx : S.bars.length - 1;
+  return avShown().map((a) => (a.hidden ? { id: `av:${a.id}`, text: avName(a), hidden: true }
+    : { id: `av:${a.id}`, text: avName(a), parts: [[avName(a), ''], ...avValues(a, i).map(([, v, c]) => [` ${v == null ? '–' : px(v)}`, c])] }));
+}
 function legendStudies(b) {
-  const box = $('#legend-st'), rows = S.ext ? [] : legendRows(b), sig = `${lgOpen}|${rows.map((r) => `${r.id}${r.hidden ? '-' : ''}`).join(',')}`;
+  // a free-data chart: ES levels on SPX's row alone (the others need this app's own trades)
+  const box = $('#legend-st'), rows = S.ext ? [...ixLegendRows(), ...indLegendRows()] : legendRows(b);
+  const sig = `${lgOpen}|${rows.map((r) => `${r.id}${r.hidden ? '-' : ''}${r.tip ? '~' : ''}`).join(',')}`;
   if (sig !== lgSig) {   // which studies changed: the rows again; else only their values
     lgSig = sig;
     const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
@@ -3295,7 +5306,7 @@ function legendStudies(b) {
       const eye = el('button', { type: 'button', className: 'lg-b lg-eye', title: r.hidden ? 'Show' : 'Hide (stays on the chart\'s list)', innerHTML: EYE_SVG(r.hidden) });
       const t = el('span', { className: 'lg-t' });
       row.dataset.id = r.id;
-      row.title = 'Right-click (a long press on a phone) for more, including Remove';
+      row.title = `${r.tip ? `${r.tip}\n\n` : ''}Right-click (a long press on a phone) for more, including Remove`;
       set.onclick = (e) => { e.stopPropagation(); legendSettings(r.id); };
       eye.onclick = (e) => { e.stopPropagation(); hideStudy(r.id, !r.hidden); };
       row.onclick = () => { if (!matchMedia('(hover: hover)').matches) { const on = !row.classList.contains('sel'); box.querySelectorAll('.lg-row.sel').forEach((x) => x.classList.remove('sel')); row.classList.toggle('sel', on); } };
@@ -3303,6 +5314,24 @@ function legendStudies(b) {
       row.append(t, el('span', { className: 'lg-bs' }));
       if (r.eye !== false) row.lastChild.append(eye);
       row.lastChild.append(set);
+      {   // its ⋯: a standard indicator's menu (where it draws: a pane of its own, its scale), a study's (the price pane's)
+        const ind = r.id.startsWith('ind:'), c = ind ? indById(r.id.slice(4)) : null;
+        const more = el('button', { type: 'button', className: 'lg-b', textContent: '⋯', title: ind ? 'More: move to a pane, its scale, Remove' : 'More: the price pane, Remove' });
+        more.setAttribute('aria-label', `More for ${c ? indTitle(c) : r.text.trim()}`);
+        more.setAttribute('aria-haspopup', 'menu');
+        more.onclick = (e) => { e.stopPropagation(); menuAt(more, studyMenu(r.id, !!r.hidden), e); };
+        row.lastChild.append(more);
+      }
+      // reached with Tab (its buttons show then): Enter opens its menu, Shift+↑ / Shift+↓ the price pane up or down
+      row.tabIndex = 0;
+      row.setAttribute('aria-label', `${r.text.trim()}: Enter for its menu`);
+      row.onkeydown = (e) => {
+        if (e.target === row && e.key === 'Enter') { e.preventDefault(); menuAt(row.querySelector('.lg-b[aria-haspopup="menu"]') || row, studyMenu(r.id, !!r.hidden), { detail: 0 }); return; }
+        if (!e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !pricePaneItems().length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        pricePaneMove(e.key === 'ArrowUp' ? -1 : 1);
+      };
       return row;
     }) : [];
     if (rows.length) {
@@ -3331,23 +5360,39 @@ function legendStudies(b) {
   });
 }
 function legendSettings(id) {
-  if (id.startsWith('ind:')) { const c = S.inds[Number(id.slice(4))]?.c; if (c) { stOpen = `i:${c.type}`; openSt(true); } }
+  if (id.startsWith('ind:')) { indOpenSettings(id.slice(4)); return; }
+  if (isVw(id)) { openInd(`vw:${id}`); return; }
+  if (isOr(id)) { openInd(`or:${id}`); return; }
+  if (id === 'lvidx') { openInd('lvidx'); return; }
+  if (id.startsWith('av:')) { avOpen = id.slice(3); stOpen = 'avwap'; openSt(true); }
   else if (indOrder().includes(id) && (id === 'amt' ? S.amtServer.schema : indReady(baseOf(id)))) openInd(id);
   else if (stItem(id)?.panel) { stOpen = id; openSt(true); }
   else { openSt(true); }
   $('#st-list .st-row.open')?.scrollIntoView({ block: 'nearest' });
 }
-onMenuPress($('#legend-st'), '.lg-row', (row, x, y) => {
-  const id = row.dataset.id, off = row.classList.contains('off'), it = stItem(id);
-  showMenu(x, y, [
+onMenuPress($('#pane-hds'), '.pane-hd', (row, x, y) => showMenu(x, y, indMenu(row.dataset.id)));
+onMenuPress($('#legend-st'), '.lg-row', (row, x, y) => showMenu(x, y, studyMenu(row.dataset.id, row.classList.contains('off'))));
+// A legend row's menu (right-click, a long press, its ⋯): a standard indicator's (indMenu, with Add alert), else a
+// Tatanka study's: Settings, Hide or Show, Add alert where it has them, the price pane's place and size (it draws on
+// the bars, so it goes with them: pricePaneItems), Remove.
+function studyMenu(id, off) {
+  if (id.startsWith('ind:')) return indMenu(id.slice(4));
+  const it = stItem(id), pane = pricePaneItems();
+  return [
     { label: 'Settings…', fn: () => legendSettings(id) },
     ...(it?.anchor ? [] : [{ label: off ? 'Show' : 'Hide', fn: () => hideStudy(id, !off) }]),
+    ...(isVw(id) && S.instruments[S.symbol] ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: vwStudy(id), vw: id }) }] : []),
+    ...(isOr(id) && S.instruments[S.symbol] ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: 'orng', or: id }) }] : []),
+    ...(id === 'lvidx' && ixHere() ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: 'lvidx' }) }] : []),
+    ...((id === 'fp' || id === 'big') && flowOn() && S.instruments[S.symbol] ? [{ label: 'Add alert…', fn: () => openAlertDialog({ src: id === 'fp' ? 'f:stack' : 'f:big' }) }] : []),
+    ...(pane.length ? ['sep', ...pane] : []),
     'sep',
     { label: 'Remove from the chart', fn: () => legendRemove(id) },
-  ]);
-});
+  ];
+}
 function legendRemove(id) {
-  if (id.startsWith('ind:')) { S.indCfg.splice(Number(id.slice(4)), 1); indsChanged(); return; }
+  if (id.startsWith('av:')) { avRemove(id.slice(3)); return; }
+  if (id.startsWith('ind:')) { indRemove(id.slice(4)); return; }
   const it = stItem(id);
   if (it?.key in S.stHidden) { delete S.stHidden[it.key]; saveHidden(); }
   if (it) stSet(it, false);
@@ -3360,8 +5405,13 @@ const eyeSvg = (off) => `<svg viewBox="0 0 20 20" width="14" height="14" aria-hi
 S.stHidden = (() => { const h = ownTab() ? ownTab().own.hidden : rawLocal('stHidden', {}); return h && typeof h === 'object' ? { ...h } : {}; })();
 function saveHidden() { if (!studyStore('hidden', { ...S.stHidden })) local.set('stHidden', JSON.stringify(S.stHidden)); cellPost('state'); }
 function hideStudy(id, hide) {
+  if (id.startsWith('av:')) {
+    const a = S.av.find((x) => x.id === id.slice(3));
+    if (a) { a.hidden = hide; avChanged(); }
+    return;
+  }
   if (id.startsWith('ind:')) {
-    const c = S.indCfg[Number(id.slice(4))];
+    const c = indById(id.slice(4));
     if (!c) return;
     if (hide) c.hidden = true; else delete c.hidden;
     indsChanged();
@@ -3384,12 +5434,14 @@ function hideStudy(id, hide) {
 chart.subscribeCrosshairMove((p) => {
   const c = p.seriesData?.get(candles), v = p.seriesData?.get(vol);
   S.hovering = !!c;
+  S.hoverY = c && p.point ? p.point.y : null;   // (ES levels on SPX: the line nearest the crosshair's price)
   const hi = c ? barIndexAt(p.time) : -1;
   if (hi !== S.hoverIdx) { S.hoverIdx = hi; S.inds.forEach((x) => x.label?.update()); }
   legend(c ? (barAt(p.time) || { o: c.open, h: c.high, l: c.low, c: c.close, v: v?.value ?? 0 }) : S.lastBar);
   if (p.sourceEvent !== undefined) S.xhairLinked = false;   // the pointer is on this chart again
   if (!S.xhairLinked) alertPlus(p);   // another chart's crosshair is not where the pointer is: no + or Alt+H price there
   if (TK_CELL !== null && p.sourceEvent !== undefined) cellXhair(c && hi >= 0 ? S.bars[hi].t : null);
+  vpHover((p.paneIndex ?? 0) === pp() ? p.point : null);   // a stock's profile under the pointer: which bars its period took
 });
 
 chart.subscribeClick((p) => {
@@ -3400,14 +5452,14 @@ chart.subscribeClick((p) => {
     replayStart(at);
     return;
   }
-  if (S.anchoring && p.time != null) {
-    const ms = isTime() ? p.time * 1000 : S.seqTime.get(p.time);
+  if (S.anchoring && p.time != null) {   // + Tap a bar, or Move: the bar's open
+    const ms = isTime() ? p.time * 1000 : S.seqTime.get(p.time), id = S.anchoring.id;
     setAnchoring(false);
-    if (ms != null) { local.set(anchorKey(), String(ms)); drawAvwap(); applyStudyVisibility(); toast(`VWAP anchored at ${ax.full.format(ms)} ${zs(ms)}`); }
+    if (ms != null) avAnchor(id, ms);
     return;
   }
-  if (p.point && !p.paneIndex && !S.placing && drawings.state.tool === 'select' && ifPrim.hit(p.point.x, p.point.y)) { setIfFull(!ifFull()); return; }
-  if (!p.point || p.paneIndex || !(S.placing || p.sourceEvent?.altKey)) return;
+  if (p.point && (p.paneIndex ?? 0) === pp() && !S.placing && drawings.state.tool === 'select' && ifPrim.hit(p.point.x, p.point.y)) { setIfFull(!ifFull()); return; }
+  if (!p.point || (p.paneIndex ?? 0) !== pp() || !(S.placing || p.sourceEvent?.altKey)) return;
   const price = candles.coordinateToPrice(p.point.y);
   if (price == null) return;
   setPlacing(false);
@@ -3434,9 +5486,60 @@ function drawLevels() {
 }
 
 // ---- header -------------------------------------------------------------------------------
+// The top row's parts beside the price: "At close" before it, and the pre- or after-hours move after it (a US stock
+// outside regular hours, as TradingView's symbol header), made once around index.html's #q-last and #q-chg.
+function quoteParts() {
+  let ext = $('#q-ext');
+  if (!ext) {
+    const box = $('#quote'), reg = document.createElement('span'), lbl = document.createElement('span');
+    reg.className = 'q-reg';
+    lbl.className = 'q-lbl';
+    lbl.innerHTML = '<span class="long">At close</span><span class="short">close</span>';
+    reg.append(lbl, ' ', $('#q-last'), ' ', $('#q-chg'));
+    ext = document.createElement('span');
+    ext.id = 'q-ext';
+    ext.innerHTML = '<span class="q-lbl"><span class="long"></span><span class="short"></span></span> <span class="px"></span>'
+      + ' <span class="abs"></span> <span class="pct"></span> <span class="t"></span>';
+    box.replaceChildren(reg, ' ', ext);
+  }
+  return ext;
+}
+// A US stock outside regular hours (the server's exthours.py: reg_close): "At close" with its close and the regular
+// session's change, and "After hours" or "Pre-market" with the last trade since, its move from the close and its time.
+// on false: back to the plain price and change. Returns on.
+function headerExt(q, on) {
+  const box = $('#quote'), ext = quoteParts();
+  box.classList.toggle('ext', on);
+  S.quoteExt = on;
+  if (!on) { box.title = ''; return false; }
+  const sign = (v, f) => (v == null || !Number.isFinite(v) ? '' : `${v >= 0 ? '+' : ''}${f(v)}`), dir = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+  const chg = $('#q-chg');
+  $('#q-last').textContent = px(q.reg_close);
+  chg.querySelector('.abs').textContent = sign(q.chg, px);
+  chg.querySelector('.pct').textContent = sign(q.pct, (v) => `${v.toFixed(2)}%`);
+  chg.className = dir(q.chg);
+  const moved = !!(q.ext_k && q.ext != null);
+  ext.hidden = !moved;
+  if (moved) {
+    ext.querySelector('.long').textContent = WL_EXT[q.ext_k] || q.ext_k;
+    ext.querySelector('.short').textContent = q.ext_k;
+    ext.querySelector('.px').textContent = px(q.ext);
+    ext.querySelector('.abs').textContent = sign(q.ext_chg, px);
+    ext.querySelector('.pct').textContent = sign(q.ext_pct, (v) => `${v.toFixed(2)}%`);
+    ext.querySelector('.abs').className = `abs ${dir(q.ext_chg)}`;
+    ext.querySelector('.pct').className = `pct ${dir(q.ext_chg)}`;
+    const t = wlExtTime(q.ext_t);
+    ext.querySelector('.t').textContent = t ? `(${t})` : '';
+  }
+  box.title = `At close ${px(q.reg_close)} ${sign(q.chg, px)} ${sign(q.pct, (v) => `${v.toFixed(2)}%`)}`
+    + (moved ? `. ${WL_EXT[q.ext_k] || q.ext_k} ${px(q.ext)} ${sign(q.ext_chg, px)} ${sign(q.ext_pct, (v) => `${v.toFixed(2)}%`)}${q.ext_t ? ` (${wlExtTime(q.ext_t)})` : ''}` : '');
+  return true;
+}
 function header() {
   // S.lastBar is this symbol's: subscribe() clears another symbol's bars (barsClear) before this one's come
   const last = S.lastBar?.c, q = symQuote(S.symbol);   // ZM1!'s, not Zoom's; the live ES's: ES1!; a formula's from its parts
+  const ext = q?.reg_close != null && last != null && !S.replay && !wlIsFormula(S.symbol);
+  if ((ext || S.quoteExt) && headerExt(q, ext)) return;
   $('#q-last').textContent = px(last);
   const chg = $('#q-chg'), abs = chg.querySelector('.abs'), pct = chg.querySelector('.pct');
   // in replay the live change means nothing; nor does the simulator's invented close beside a free-data chart's real bars
@@ -3611,7 +5714,7 @@ let extTimer = 0, extStop = null;
 // then Alpaca, then Yahoo, each with a limit), so a source that hangs still leaves time for the next one's bars.
 // Not answered (or the server's error): the chart says so, with none of the bars before, and asks again in a while.
 const EXT_WAIT_MS = 60e3, EXT_RETRY_MS = 15e3;
-const extEvery = () => (extSeries() ? 1800e3 : calSpec() ? 120e3 : S.ext?.source === 'alpaca' ? 10e3 : S.ext?.source === 'ibkr' ? 15e3 : 30e3);   // newest bars
+const extEvery = (spec = S.spec) => (extSeries() ? 1800e3 : calSpec(spec) ? 120e3 : S.ext?.source === 'alpaca' ? 10e3 : S.ext?.source === 'ibkr' ? 15e3 : 30e3);   // newest bars
 async function extLoad(poll = false) {
   clearTimeout(extTimer);
   extStop?.abort();   // an answer still on its way: not waited for any more
@@ -3622,9 +5725,13 @@ async function extLoad(poll = false) {
       { timeout: EXT_WAIT_MS, signal: stop.signal });
     if (!mine() || spec !== S.spec || !S.ext) return;
     // another source took over (IBKR too slow for a while, or back): its bars in full, not joined onto the other's
-    const moved = poll && (d.source !== S.ext.source || d.feed !== S.ext.feed);
+    const other = d.source !== S.ext.source || d.feed !== S.ext.feed, moved = poll && other;
+    const minutes = (d.minutes || '') !== (S.ext.minutes || '');   // its volume profiles from IBKR's bars, or no longer
+    const count = !!S.ext.source && (other || minutes || !!d.ibkr !== !!S.ext.ibkr);   // its range volume profiles counted again, from what it has now
     Object.assign(S.ext, { source: d.source, feed: d.feed, custom: d.custom, name: d.name, type: d.type, specs: d.specs, decimals: d.decimals, tick: d.tick,
-      exchange: d.exchange });
+      exchange: d.exchange, minutes: d.minutes || '', ibkr: !!d.ibkr });
+    if (minutes) { renderStudiesMenu(); vpAll(true); }
+    if (count) drawings.barsChanged?.();
     renderRth();
     if (d.spec !== S.spec) { S.spec = specForced = d.spec; local.set('spec', d.spec); tabSync(); }   // the nearest the source has
     renderTf();
@@ -3672,6 +5779,58 @@ function extBarEnd(t) {
   if (utc) return Date.parse(`${d.toISOString().slice(0, 10)}T00:00:00Z`);   // the next bar's first day starts
   d.setUTCDate(d.getUTCDate() - 1);   // a day's session opens at 17:00 CT the evening before
   return ctInputToMs(`${d.toISOString().slice(0, 10)}T17:00`);
+}
+// When a free-data bar of `spec` opening at b.t closes, on its exchange's clock: for a copy on a higher timeframe
+// (htfEnds) and for the chart's own bars (htfChartEnd), alike. Minutes and hours at their length, cut at the end of
+// their trading day; a day, N days, a week or a month with the end of its last trading day (Monday to Friday, crypto's
+// every day; a New York stock's not on a day NYSE is closed, CME's US holidays). A future's chart (CME's clock) as a
+// live one's.
+function extClose(b, spec) {
+  const x = exch();
+  if (!x.rth && x.tz === TZ_EXCHANGE && x.day === '17:00') return barCloseMs(b, spec);
+  const cal = /^(\d+)([DWM])$/.exec(spec);
+  if (!cal) return Math.min(b.t + specSeconds(spec) * 1000, extDayEnd(sessionDay(b.t)));
+  const n = Number(cal[1]), every = x.tz === 'UTC' && !x.rth, d = new Date(`${tradeDate(b.t)}T12:00:00Z`), iso = () => d.toISOString().slice(0, 10);
+  const trades = () => every || (d.getUTCDay() % 6 && nyseDay(iso()) !== 'closed');
+  if (cal[2] === 'D') for (let k = 1; k < n;) { d.setUTCDate(d.getUTCDate() + 1); if (every || d.getUTCDay() % 6) k += 1; }
+  else if (cal[2] === 'W') d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7 + 7 * (n - 1) + (every ? 6 : 4));   // its Friday (Sunday)
+  else d.setUTCMonth(d.getUTCMonth() + n, 0);
+  for (let k = 0; k < 7 && !trades(); k += 1) d.setUTCDate(d.getUTCDate() - 1);
+  return extDayEnd(iso());
+}
+// When a free-data chart's trading day ('YYYY-MM-DD' on its exchange's clock) ends: at the regular close on a regular-
+// hours chart of a stock or an index (an NYSE half day's at 13:00 New York), at 20:00 New York with a New York stock's
+// pre- and post-market (17:00 on a half day), else where the next day starts (17:00 New York for currencies, 00:00 UTC
+// for crypto, midnight for FRED and EIA, their values' days).
+const extClocks = {};
+function extDayEnd(day) {
+  const x = exch(), clock = (extClocks[x.tz] ??= inputClock(x.tz)), ny = x.tz === 'America/New_York';
+  const half = ny && nyseDay(day) === 'half';   // (its post-market to 17:00)
+  if (x.rth) return clock.toMs(`${day}T${ny && !S.rth ? (half ? '17:00' : '20:00') : half ? '13:00' : x.rth[1]}`);
+  if (x.day !== '00:00') return clock.toMs(`${day}T${x.day}`);
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return clock.toMs(`${d.toISOString().slice(0, 10)}T00:00`);
+}
+// On a New York stock's chart with its pre- and post-market, whose days, weeks and months (tf) are bars of the regular
+// hours only: f(b, until), what chart bar b has traded in by then: 1 regular hours only (09:30 to 16:00 New York, 13:00
+// on a half day), 0 none of them, 2 both (an hourly bar from 09:00). null on any other chart or for a timeframe of
+// minutes and hours.
+function extHours(tf) {
+  const x = S.ext && !S.rth && !calSpec() && /[DWM]$/.test(tf) ? exch() : null;
+  if (!x?.rth || x.tz !== 'America/New_York') return null;
+  const clock = (extClocks[x.tz] ??= inputClock(x.tz));
+  return (b, until) => {
+    const day = sessionDay(b.t), open = clock.toMs(`${day}T09:30`), close = clock.toMs(`${day}T${nyseDay(day) === 'half' ? '13:00' : '16:00'}`);
+    return until <= open || b.t >= close ? 0 : b.t >= open && until <= close ? 1 : 2;
+  };
+}
+// A New York stock's day from CME's US holidays (as exthours.py reads them): 'closed' (CME closed or halted), 'half'
+// (an early close: NYSE's half day), else null. Only a New York exchange's.
+function nyseDay(day) {
+  const x = exch(), h = S.holidays?.[day], g = (v) => (v && typeof v === 'object' ? v.equity || v.default : v);
+  if (!h || x.tz !== 'America/New_York' || !x.rth) return null;
+  return h.closed || g(h.halt) ? 'closed' : g(h.close) ? 'half' : null;
 }
 // A symbol's quote; a formula's worked out from its parts' (as the watchlist's): as new as its newest part, simulated
 // when one is.
@@ -3782,6 +5941,7 @@ async function cmpExt(c) {
     const d = await api('GET', `/api/ext/bars?symbol=${encodeURIComponent(c.sym)}&spec=${encodeURIComponent(S.spec)}&rth=${S.rth ? 1 : 0}`);
     if (!cmpLines.includes(c)) return;
     c.bars = d.bars;
+    c.ibkr = !!d.ibkr;   // Interactive Brokers data on the chart: Post to Discord to a private channel only (chartIbkr)
     c.series.setData(cmpAlign(c));
     cmpLegend();
   } catch (e) {
@@ -4033,7 +6193,8 @@ function renameTab(i) {
 // What the chart shows now, as a tab keeps it.
 function studySnapshot() {
   return { st: { ...S.st, ...S.replay?.hidden }, inds: S.indCfg.map((c) => ({ ...c })), layers: [...S.layers], hidden: { ...S.stHidden },
-    set: JSON.parse(JSON.stringify(tabSet())) };
+    set: JSON.parse(JSON.stringify(tabSet())), avwaps: JSON.parse(JSON.stringify(S.av)), vwaps: JSON.parse(JSON.stringify(S.vwSet)),
+    orngs: JSON.parse(JSON.stringify(S.orSet)) };
 }
 // Shows a tab's indicators (its own, or the shared set): studies on and off, indicators, order, hidden, settings.
 function applyStudyState(t) {
@@ -4043,8 +6204,11 @@ function applyStudyState(t) {
   const st = studiesFrom(t.st);
   for (const k of Object.keys(STUDY_DEFAULTS)) if (S.st[k] !== st[k]) { S.st[k] = st[k]; studiesChanged(k); }
   instFollow(st, false);
-  const inds = (Array.isArray(t.inds) ? t.inds : []).map(indClean).filter(Boolean).slice(0, IND_MAX);
+  const inds = indsFrom(t.inds);
   if (JSON.stringify(inds) !== JSON.stringify(S.indCfg)) { S.indCfg = inds; indsChanged(); }
+  avFollow(t.avwaps);
+  vwFollow(t.vwaps, st);
+  orFollow(t.orngs, st);
   setLayers(Array.isArray(t.layers) ? t.layers : []);
   indApply(was);
   renderStudiesMenu();
@@ -4167,11 +6331,13 @@ function applyPriceFormat() {
     : { type: 'price', precision: i.decimals, minMove: i.tick_size };
   S.priceFormat = priceFormat;   // the lines made later too (another HTF EMA)
   candles.applyOptions({ priceFormat });
-  studyLines.forEach((l) => l.applyOptions({ priceFormat }));
+  Object.values(S.vwx).forEach((x) => Object.values(x.lines).forEach((l) => l.applyOptions({ priceFormat })));
+  Object.values(S.avx).forEach((x) => Object.values(x.lines).forEach((l) => l.applyOptions({ priceFormat })));
   hemaLines().forEach((l) => l.applyOptions({ priceFormat }));
   dsmaLines.forEach((l) => l.applyOptions({ priceFormat }));
 }
 function onSymbolChanged() {
+  avSymbolChanged();
   renderRth();
   applyPriceFormat();
   indsBuild();
@@ -4195,6 +6361,7 @@ function setSpec(spec) {
     return;
   }
   if (spec === S.spec) return;
+  if (typeof journalStay === 'function') journalStay();   // a journal trade in view stays in view
   S.spec = spec; local.set('spec', spec); renderTf(); subscribe(); tabSync();
 }
 function setPlacing(on) {
@@ -4217,6 +6384,7 @@ function renderRth() {
 }
 function setRth(on) {
   if (on === S.rth) return;
+  if (typeof journalStay === 'function') journalStay();   // a journal trade in view stays in view
   S.rth = on;
   local.set('rthOnly', S.rth ? '1' : '0');
   lookStore('rth', on);
@@ -4229,7 +6397,8 @@ renderRth();
 
 // ---- studies menu ------------------------------------------------------------------------
 function renderStudiesMenu() {
-  const ext = (k) => !!S.ext && k in EXT_OFF;   // drawn from this app's own trades: not on a free-data chart
+  // drawn from this app's own trades: not on a free-data chart (a stock's volume profiles from IBKR's bars: vpOnExt)
+  const ext = (k) => !!S.ext && k in EXT_OFF && !vpOnExt(k);
   document.querySelectorAll('input[data-st]').forEach((el) => {
     el.checked = !!S.st[el.dataset.st];
     el.disabled = (!!S.replay && el.dataset.st in REPLAY_OFF) || ext(el.dataset.st);
@@ -4237,10 +6406,13 @@ function renderStudiesMenu() {
   document.querySelectorAll('#st-menu .seg[data-st]').forEach((seg) => seg.querySelectorAll('button')
     .forEach((b) => { b.classList.toggle('on', b.dataset.v === S.st[seg.dataset.st]); b.disabled = ext(seg.dataset.st); }));
   $('#st-ext').hidden = !S.ext;
+  $('#st-ext').textContent = extMinutes()
+    ? `Free-data chart: the volume profiles (AAVP, PVP, SVP) run on ${S.symbol}'s history from Interactive Brokers; the other Tatanka studies, VWAP and profiles need this app's own futures trades, so they show on the live futures charts.`
+    : 'Free-data chart: the Tatanka studies, VWAP and profiles need this app\'s own futures trades, so they show on the live futures charts.';
   stRender();
 }
 function studiesChanged(key) {
-  if (key in ST_MODES && S.st[key] !== 'off') local.set(`stMode.${key}`, S.st[key]);   // what it turns back on with
+  if (key in ST_MODES && S.st[key] !== 'off') S.st._modes = { ...S.st._modes, [key]: S.st[key] };   // what it turns back on with: this chart's
   if (key in S.stHidden && S.st[key] && S.st[key] !== 'off') { delete S.stHidden[key]; saveHidden(); }
   if (TK_MULTI) { workspaces.toActive({ type: 'study', key, on: S.st[key] }); return; }   // the active chart's
   cellPost('state');
@@ -4248,7 +6420,9 @@ function studiesChanged(key) {
   if (!studyStore('st', { ...st })) local.set('studies', JSON.stringify(st));
   renderStudiesMenu();
   if (key === 'lv') drawLevels();
+  if (key === 'lvidx') ixSync();
   if (key === 'econ') { if (S.st.econ && !S.cal.at) calLoad(); econPrim.update(); }
+  if (key === 'heads' && typeof heads !== 'undefined') heads.study();   // the headline marks (headlines.js)
   if (key === 'right') fetchRange();
   if (key === 'fp') { fpLayout(); fpSchedule(0); }
   if (key === 'amt') {
@@ -4355,12 +6529,16 @@ document.querySelectorAll('#st-menu .seg[data-st] button').forEach((b) => {   //
   b.onclick = () => { if (replayBlocks(b.parentElement.dataset.st)) return; S.st[b.parentElement.dataset.st] = b.dataset.v; studiesChanged(b.parentElement.dataset.st); };
 });
 function openSt(open) {
-  $('#st-menu').hidden = !open;
+  const menu = $('#st-menu');
+  menu.hidden = !open;
+  menu.style.marginLeft = '';
   $('#st-btn').setAttribute('aria-expanded', String(open));
   if (open) {
     openTf(false);
     $('#st-q').value = '';
     renderStudiesMenu(); renderTatankaMenu(); renderFpMenu(); renderBigMenu();
+    const past = menu.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);   // (a narrow window, a tablet upright: back inside its right edge)
+    if (past > 0) menu.style.marginLeft = `${-Math.ceil(past)}px`;
     if (matchMedia('(hover: hover)').matches) $('#st-q').focus();   // not on a phone: no keyboard popping up
   }
 }
@@ -4382,8 +6560,12 @@ const ST_CAT = [
   { id: 'pline', name: 'Price line', group: 'Price and levels', cs: 'priceLine', kw: 'last price' },
   { id: 'fills', name: 'Your fills', group: 'Price and levels', key: 'fills', panel: 'fills', kw: 'executions trades journal' },
   { id: 'lv', name: 'Daily levels', group: 'Price and levels', key: 'lv', kw: 'support resistance pivot plan file link paste' },
+  { id: 'lvidx', name: 'ES levels on SPX', group: 'Price and levels', key: 'lvidx', panel: 'lvidx',
+    kw: 'spx ndx nq index cash basis s&p nasdaq daily levels converted support resistance pivot' },
   { id: 'econ', name: 'Economic events', group: 'Price and levels', key: 'econ', panel: 'econ', kw: 'calendar news cpi fomc payrolls' },
-  { id: 've', name: 'VWAP (session)', group: 'Volume', key: 've', panel: 'vwap', kw: 'volume weighted average price bands' },
+  { id: 'orng', name: 'Opening range and session levels', group: 'Price and levels', key: 'orng', panel: 'orng',
+    kw: 'orb opening range breakout initial balance ib extensions session high low open mid rth open prior day pdh pdl close week month levels sessions boxes asia tokyo london new york overnight onh onl killzone' },
+  { id: 've', name: 'VWAP (session)', group: 'Volume', key: 've', panel: 'vwap', kw: 'volume weighted average price bands week month quarter year anchor period' },
   { id: 'vr', name: 'VWAP (RTH)', group: 'Volume', key: 'vr', panel: 'vwap', kw: 'volume weighted average price bands regular hours' },
   { id: 'avwap', name: 'Anchored VWAP', group: 'Volume', anchor: true, panel: 'avwap', kw: 'volume weighted average price' },
   { id: 'right', name: 'Volume profile (right edge)', group: 'Volume', key: 'right', panel: 'right', kw: 'visible range vrvp composite poc' },
@@ -4391,34 +6573,60 @@ const ST_CAT = [
   { id: 'big', name: 'Big trades', group: 'Volume', key: 'big', panel: 'big', kw: 'bubbles large orders block' },
   ...Object.entries(IND_DEFS).map(([t, d]) => ({ id: `i:${t}`, name: d.long || d.name, group: d.group, ind: t, panel: 'ind', kw: d.kw || '' })),
 ].map((it, k) => [it, k]).sort((a, b) => ST_GROUPS.indexOf(a[0].group) - ST_GROUPS.indexOf(b[0].group) || a[1] - b[1]).map(([it]) => it);   // each group together
-// The rows: ST_CAT, with another of an HTF EMA or volume profile (instAdd) after the ones before it, numbered.
+// Ready-made settings of a row above, found by a search only, under the name people look for them by: its tick puts a copy
+// with them on the chart, or takes the ones that have them off. own: the words that bring it up; v: a standard
+// indicator's inputs as its dialog has them; set: the opening range's windows (OR_SETS).
+const ST_READY = [
+  ...[['Fibonacci', 'fibonacci fib'], ['Woodie', 'woodie woodies'], ['DeMark', 'demark']].map(([x, own]) => ({ id: `r:${x}`, name: `Pivot points, ${x}`, group: 'Price and levels', ind: 'pivots', v: { ma_kind: x }, own, kw: 'pivots support resistance' })),
+  { id: 'r:ao', name: 'Awesome Oscillator', group: 'Oscillators', ind: 'macd', v: IND_TV.macd.v, own: 'awesome ao accelerator bill', kw: 'williams macd' },
+  { id: 'r:sessions', name: 'Asia, London, New York sessions', group: 'Price and levels', set: OR_SETS[0], own: 'asia asian tokyo london new york ny boxes killzone', kw: 'session high low' },
+  { id: 'r:night', name: OR_SETS[1].name, group: 'Price and levels', set: OR_SETS[1], own: 'overnight onh onl globex', kw: 'session range' },
+].map((x) => ({ ...x, ready: true }));
+const stReadyIs = (it, c) => { if (c.type !== it.ind) return false; const now = indStdValues(c); return Object.entries(it.v).every(([k, x]) => now[k] === x); };
+// The rows: ST_CAT, with another of an HTF EMA or volume profile (instAdd) after the ones before it, numbered, and the
+// chart's other VWAPs (vwAdd) after the RTH VWAP; each VWAP named by its anchor period ("VWAP (week)").
 function stCat() {
   const out = [];
   for (const it of ST_CAT) {
-    out.push(it);
+    out.push(isVw(it.key) ? { ...it, name: vwName(it.key) } : it);
     if (MULTI.includes(it.key)) for (const k of instKeys(it.key).slice(1)) out.push({ ...it, id: k, key: k, name: `${it.name} ${instNo(k)}`, inst: true });
+    if (it.key === 'vr') for (const k of vwKeys().slice(2)) out.push({ ...it, id: k, key: k, name: vwName(k), inst: true, kw: `${it.kw} week month quarter year anchor period` });
+    if (it.key === 'orng') for (const k of orKeys().slice(1)) out.push({ ...it, id: k, key: k, name: orName(k), inst: true });
   }
   return out;
 }
 const stItem = (id) => stCat().find((x) => x.id === id);
 let stOpen = '';   // the row whose settings show
-const stModeOf = (k) => local.get(`stMode.${k}`, ST_MODES[k]);
+// The mode a study turns back on with: the one it had on this chart (kept with its studies), else this browser's from
+// before that was each chart's, else its first.
+const stModeOf = (k) => S.st._modes?.[k] || local.get(`stMode.${k}`, ST_MODES[k]);
 function stOn(it) {
+  if (it.ready) return it.v ? S.indCfg.some((c) => stReadyIs(it, c)) : orKeys().some((k) => S.st[k] && orHas(k, it.set));
   if (it.cs) return !!S.cs[it.cs];
-  if (it.anchor) return !!local.get(anchorKey(), '');
+  if (it.anchor) return avShown().length > 0;
   if (it.ind) return S.indCfg.some((c) => c.type === it.ind);
   return it.key in ST_MODES ? !!S.st[it.key] && S.st[it.key] !== 'off' : !!S.st[it.key];
 }
 function stBlocked(it) {   // why it can't be switched now, or ''
-  if (S.ext && (baseOf(it.key) in EXT_OFF || it.anchor)) return "Needs this app's own futures trades";
+  if (it.key === 'lvidx' && !(S.ext && ixPairOf(S.symbol))) return 'For a chart of SPX or NDX (ES or NQ levels on it)';
+  if (S.ext && VP_KINDS.includes(baseOf(it.key))) {   // a stock's from IBKR's bars; on others, there are none to build them from
+    return extMinutes() ? '' : `Needs this app's own futures trades: there are no 1-minute bars of ${S.symbol} here`;
+  }
+  if (S.ext && (baseOf(it.key) in EXT_OFF || it.anchor || isVw(it.key) || isOr(it.key) || it.set || it.ind === 'cvd' || it.ind === 'delta')) return "Needs this app's own futures trades";
   if (S.replay && it.key in REPLAY_OFF) return 'Not during replay: drawn from later data';
   return '';
 }
 function stSet(it, on) {
+  if (it.ready) {
+    if (it.v) { if (on) indAdd(it.ind, it.v); else { S.indCfg = S.indCfg.filter((c) => !stReadyIs(it, c)); indsChanged(); } }
+    else if (on) orReady(it.set);
+    else for (const k of orKeys().reverse()) if (S.st[k] && orHas(k, it.set)) stSet(stItem(k), false);
+    return;
+  }
   if (it.cs) { S.cs[it.cs] = on; csChanged(it.cs); stRender(); return; }
-  if (it.anchor) {
-    if (on) { openSt(false); setPlacing(false); setAnchoring(true); toast('Tap the bar to anchor VWAP at'); }
-    else { local.set(anchorKey(), ''); drawAvwap(); applyStudyVisibility(); stRender(); }
+  if (it.anchor) {   // ticked: one at the bar tapped; unticked: this symbol's all go, as an indicator's do
+    if (on) avTap(null);
+    else { const n = avShown().length; S.av = S.av.filter((a) => !avShown().includes(a)); avChanged(); toast(`Removed ${n} anchored VWAP${n === 1 ? '' : 's'}`); }
     return;
   }
   if (it.ind) {
@@ -4426,7 +6634,7 @@ function stSet(it, on) {
     return;
   }
   if (replayBlocks(it.key)) return;
-  if (it.inst && !on) { instRemove(it.key); return; }   // another of a study: unticked, it goes
+  if (it.inst && !on) { if (VW_RE.test(it.key)) vwRemove(it.key); else if (OR_RE.test(it.key)) orRemove(it.key); else instRemove(it.key); return; }   // another of a study: unticked, it goes
   S.st[it.key] = it.key in ST_MODES ? (on ? stModeOf(it.key) : 'off') : on;
   studiesChanged(it.key);
 }
@@ -4436,14 +6644,15 @@ function stRow(it, layer = false) {
   const row = el('div', { className: `st-row${on ? ' on' : ''}${open ? ' open' : ''}` });
   row.dataset.id = it.id;
   if (layer) { row.dataset.layer = it.id; row.append(layerGrip(it.id, it.name)); }
-  const box = el('input', { type: 'checkbox', checked: on, disabled: !!why, title: why || (on ? 'On the chart' : 'Add to the chart') });
+  // what can't be put on now can still be taken off (Delta, the chart gone to a stock); in replay, neither (replayBlocks)
+  const box = el('input', { type: 'checkbox', checked: on, disabled: !!why && (!on || (!!S.replay && it.key in REPLAY_OFF)), title: why || (on ? 'On the chart' : 'Add to the chart') });
   box.setAttribute('aria-label', `${it.name} on the chart`);
   box.onchange = () => stSet(it, box.checked);
   const name = el('button', { type: 'button', className: 'st-name', title: why || (it.panel ? 'Settings' : '') });
   name.append(el('span', { textContent: it.name }));
   if (it.panel) name.append(el('span', { className: 'st-chev', textContent: open ? '▾' : '›' }));
   name.onclick = () => {
-    if (!it.panel) { if (!why) stSet(it, !on); return; }
+    if (!it.panel) { if (!box.disabled) stSet(it, !on); return; }
     stOpen = open ? '' : it.id;
     renderStudiesMenu();
   };
@@ -4468,12 +6677,19 @@ function stRow(it, layer = false) {
         if (plan) plan.hidden = !!it.inst;   // Level Lines 2's levels are in its Settings, not the Plan tab's
         if (baseOf(it.key) === 'hema') renderHemaInfo(it.key); else if (baseOf(it.key) === 'lines') renderLlInfo(it.key); else renderVpInfo(it.key);
       }
+      if (it.anchor) renderAvPanel();
+      if (it.panel === 'vwap') renderVwPanel(p, it);
+      if (it.panel === 'orng') renderOrPanel(p, it);
+      if (it.panel === 'lvidx') renderIxPanel(it);
       if (it.ind) {
         p.querySelector('.ind-eds').replaceChildren(...indEditors(it.ind));
         const more = p.querySelector('.ind-more');
         more.textContent = stOn(it) ? '+ Add another' : '+ Add';
         more.disabled = S.indCfg.length >= IND_MAX;
+        more.hidden = !!why;   // (it would draw nothing)
         more.onclick = () => indAdd(it.ind);
+        p.querySelector('.hint').textContent = [why && `${why}.`, globalThis.INDMORE?.NT.has(it.ind) && 'NinjaTrader 8 formulas.',
+          IND_DEFS[it.ind].pane === true && 'Panes below the chart resize by dragging their top edge.'].filter(Boolean).join(' ');
       }
       row.append(p);
     }
@@ -4489,9 +6705,12 @@ function stRender() {
   const out = [];
   if (words.length) {
     const q = words.join(' ');
-    const rank = (it) => { const n = it.name.toLowerCase(); return n.startsWith(q) ? 0 : n.split(/[\s(/]+/).some((w) => w.startsWith(words[0])) ? 1 : n.includes(q) ? 2 : 3; };
+    const rank = (it) => { const n = it.name.toLowerCase(); return n.startsWith(q) ? 0 : n.split(/[\s(/]+/).some((w) => w.startsWith(words[0])) ? 1 : n.includes(q) || it.kw?.startsWith(q) ? 2 : 3; };
     const hits = stCat().filter((it) => { const t = `${it.name} ${it.group} ${it.kw || ''}`.toLowerCase(); return words.every((w) => t.includes(w)); })
       .map((it, i) => [rank(it), i, it]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+    // first the ready-made ones asked for by a word of their own (woodie, awesome, london), not by their kind's (pivot)
+    hits.unshift(...ST_READY.filter((it) => { const t = `${it.name} ${it.group} ${it.kw} ${it.own}`.toLowerCase(); return words.every((w) => t.includes(w))
+      && words.some((w) => it.own.split(' ').some((x) => (w.length > 2 ? x.startsWith(w) : x === w))); }));
     out.push(...(hits.length ? hits.map((it) => stRow(it)) : [Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Nothing by that name.' })]));
   } else {
     const cat = stCat(), on = cat.filter(stOn), drawn = S.layersReady ? layerPlan(S.layers).order : [];
@@ -4613,7 +6832,7 @@ $('#st-q').addEventListener('keydown', (e) => {
 // ---- templates: indicator templates (which studies and indicators are on, in what order: Studies ▾) and chart
 // templates (the look: ⚙ Chart). Each under a name, saved on the server, the same on every device. ------------------
 const indTplData = () => ({ studies: Object.fromEntries(Object.entries({ ...S.st, ...S.replay?.hidden }).filter(([k]) => k !== '_preset')),   // replay hides some: saved as they will be
-  inds: S.indCfg.map((c) => ({ ...c })), layers: [...S.layers] });
+  inds: S.indCfg.map((c) => ({ ...c })), layers: [...S.layers], vwaps: JSON.parse(JSON.stringify(S.vwSet)), orngs: JSON.parse(JSON.stringify(S.orSet)) });
 // Studies a preset or template turns off: none left hidden (a dimmed row in the legend whose eye turns it back on).
 function unhideOff(st) {
   const off = Object.keys(S.stHidden).filter((k) => k in st && (!st[k] || st[k] === 'off'));
@@ -4631,7 +6850,25 @@ function applyIndTpl(t) {
     studiesChanged(k);
   }
   instFollow(studiesFrom(st), true);
-  if (Array.isArray(t.inds)) { S.indCfg = t.inds.map(indClean).filter(Boolean).slice(0, IND_MAX); indsChanged(); }
+  // the VWAPs' settings (a template saved before had none: the chart keeps its own), the others as it has them
+  if (t.vwaps && typeof t.vwaps === 'object') { S.vwSet = { ...vwSetClean(t.vwaps) }; vwSave(); }
+  for (const k of Object.keys(S.st)) if (VW_RE.test(k) && !(k in st)) vwRemove(k);
+  for (const k of Object.keys(st)) {
+    if (!VW_RE.test(k) || typeof st[k] !== 'boolean' || S.st[k] === st[k]) continue;
+    S.st[k] = st[k];
+    studiesChanged(k);
+  }
+  vwShowAll();
+  // the opening ranges' settings the same way (a template saved before had none: the chart keeps its own)
+  if (t.orngs && typeof t.orngs === 'object') { S.orSet = { ...orSetClean(t.orngs) }; orSave(); }
+  for (const k of Object.keys(S.st)) if (OR_RE.test(k) && !(k in st)) orRemove(k);
+  for (const k of Object.keys(st)) {
+    if (!OR_RE.test(k) || typeof st[k] !== 'boolean' || S.st[k] === st[k]) continue;
+    S.st[k] = st[k];
+    studiesChanged(k);
+  }
+  orShowAll();
+  if (Array.isArray(t.inds)) { S.indCfg = indsFrom(t.inds); indsChanged(); }
   if (Array.isArray(t.layers)) setLayers(t.layers);
   renderStudiesMenu();
   return true;
@@ -4695,6 +6932,8 @@ $('#st-nt').onclick = () => {   // exactly what the NinjaTrader chart set shows
   if (S.replay) { toast('Leave replay first'); return; }
   const keys = Object.keys(STUDY_DEFAULTS);
   Object.keys(S.st).filter((k) => INST_RE.test(k)).forEach(instRemove);   // one of each: no PVP 2, HTF EMA 2...
+  Object.keys(S.st).filter((k) => VW_RE.test(k)).forEach(vwRemove);
+  Object.keys(S.st).filter((k) => OR_RE.test(k)).forEach(orRemove);   // and no VWAP but the session and RTH ones (off)
   unhideOff(STUDY_DEFAULTS);
   Object.assign(S.st, STUDY_DEFAULTS);
   keys.forEach((k) => studiesChanged(k));
@@ -4704,14 +6943,1192 @@ $('#st-nt').onclick = () => {   // exactly what the NinjaTrader chart set shows
   renderStudiesMenu();
   toast('Studies match the NinjaTrader chart');
 };
-function setAnchoring(on) {
-  S.anchoring = on;
-  $('#chart-wrap').classList.toggle('anchoring', on);
+function setAnchoring(on) {   // on: { id } to move that anchored VWAP, { id: null } for a new one; false: done
+  S.anchoring = on || false;
+  $('#chart-wrap').classList.toggle('anchoring', !!on);
 }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.anchoring) setAnchoring(false); });
+
+// ---- the chart's VWAPs: Studies ▾ > VWAP's panel (its anchor period, Settings…, + Add another, Remove) and its entry
+// in the Indicators dialog (TradingView's VWAP Inputs and Style) ----------------------------------------------------
+// One VWAP's settings changed (patch: what changes): kept as this chart's, drawn, and the menu and legend again.
+function vwSetOne(key, patch) {
+  S.vwSet = { ...S.vwSet, [key]: vwClean({ ...vwOf(key), ...patch }, key) };
+  vwSave();
+  vwShowAll();
+}
+function vwShowAll() {
+  applyStudyVisibility();
+  stRender();
+  legend(S.lastBar);
+  indDlg.refresh();
+}
+// Another VWAP on the chart (+ Add another): the next key, at the first anchor period the chart's VWAPs don't have
+// (week, month, quarter, year), in the first color they don't, with TradingView's band 1 and its fill. Returns its key.
+function vwAdd() {
+  const keys = vwKeys(), more = keys.slice(2);
+  if (more.length >= VW_MORE) { toast(`Up to ${VW_MORE + 2} VWAPs on a chart`); return null; }
+  let n = 2;
+  while (`vw_${n}` in S.st) n += 1;
+  const k = `vw_${n}`, on = keys.filter((x) => S.st[x] || x in S.stHidden).map(vwOf);
+  const anchor = ['week', 'month', 'quarter', 'year', 'session', 'rth'].find((x) => !on.some((a) => a.anchor === x)) || 'week';
+  const color = VW_COLORS.find((c) => !on.some((a) => a.plots.v.color === c)) || VW_COLORS[more.length % VW_COLORS.length];
+  S.vwSet = { ...S.vwSet, [k]: vwClean({ anchor, plots: { v: { color } } }, k) };
+  vwSave();   // (on a layout's page: its settings reach the chart before it is put on)
+  S.st[k] = true;
+  if (TK_MULTI) { workspaces.toActive({ type: 'study', key: k, on: true }); stRender(); return k; }
+  studiesChanged(k);
+  setLayers(S.layers);   // its layer, in front of the RTH VWAP
+  return k;
+}
+// One of the others taken off (its box unticked, Remove): its settings go too.
+function vwRemove(k) {
+  if (!VW_RE.test(k) || !(k in S.st)) return;
+  if (k in S.stHidden) { delete S.stHidden[k]; saveHidden(); }
+  delete S.st[k];
+  const { [k]: _, ...rest } = S.vwSet;
+  S.vwSet = rest;
+  vwSave();
+  if (TK_MULTI) { workspaces.toActive({ type: 'study', key: k, on: null }); stRender(); return; }
+  vwDrop(k);
+  studiesChanged(k);
+  setLayers(S.layers);
+  if (stOpen === k) stOpen = '';
+}
+// A tab's, a template's or (a layout's chart) the page's VWAPs: their settings, and the others on and off as st has
+// them (those st doesn't have go).
+function vwFollow(set, st = null) {
+  const was = JSON.stringify(S.vwSet);
+  S.vwSet = vwSetClean(set);
+  if (st) {
+    for (const k of Object.keys(S.st)) if (VW_RE.test(k) && !(k in st)) { delete S.st[k]; vwDrop(k); }
+    for (const k of Object.keys(st)) if (VW_RE.test(k) && typeof st[k] === 'boolean' && S.st[k] !== st[k]) S.st[k] = st[k];
+  }
+  if (JSON.stringify(S.vwSet) !== was || st) vwShowAll();
+}
+const VW_HINT = {
+  session: 'Starts over at each 17:00 CT session open.',
+  rth: () => (inst().rth ? `Starts over at each regular-hours open (${inst().rth[0]} CT for ${S.symbol}), on half days too.` : `${S.symbol} has no regular hours set.`),
+  week: 'Starts over each week at the Sunday 17:00 CT open.',
+  month: 'Starts over with the first session of each month: its 17:00 CT open, the evening before the first trading day.',
+  quarter: 'Starts over with the first session of each quarter (January, April, July, October), at its 17:00 CT open.',
+  year: 'Starts over with the first session of each year, at its 17:00 CT open (New Year\'s Day is closed).',
+};
+document.querySelector('#st-panels .stp[data-p="vwap"]').innerHTML = `
+  <div class="row"><label class="inline">Anchor period <select id="vw-anchor"></select></label><span class="grow"></span><button type="button" id="vw-set" title="Bands, colors, fills: TradingView's Inputs and Style">Settings…</button></div>
+  <div class="row"><button type="button" id="vw-more" title="Another VWAP on this chart (weekly, monthly...), with settings of its own">+ Add another</button><button type="button" id="vw-del" hidden>Remove</button></div>
+  <p class="hint" id="vw-info"></p>`;
+$('#vw-anchor').replaceChildren(...Object.entries(VW_ANCHORS).map(([k, x]) => new Option(x.label, k)));
+// The panel of a VWAP's row (it: its Studies row): its anchor period, Settings…, + Add (another), Remove.
+function renderVwPanel(p, it) {
+  const key = it.key, a = vwOf(key), first = !it.inst && !S.st[key];   // the session or RTH VWAP off: + Add turns it on
+  p.dataset.k = key;
+  $('#vw-anchor').value = a.anchor;
+  $('#vw-anchor').onchange = (e) => { vwSetOne(key, { anchor: e.target.value }); };
+  $('#vw-set').onclick = () => { if (!S.st[key] && !(key in S.stHidden)) stSet(it, true); openInd(`vw:${key}`); };
+  const more = $('#vw-more'), del = $('#vw-del');
+  more.textContent = first ? '+ Add' : '+ Add another';
+  more.disabled = !first && vwKeys().length >= VW_MORE + 2;
+  more.onclick = () => {
+    if (first) { stSet(it, true); return; }
+    const k = vwAdd();
+    if (k) { stOpen = k; renderStudiesMenu(); }
+  };
+  del.hidden = !it.inst;
+  del.onclick = () => vwRemove(key);
+  const hint = VW_HINT[a.anchor];
+  $('#vw-info').textContent = `${typeof hint === 'function' ? hint() : hint} From every trade, on the server, so alerts can watch it and its bands. `
+    + 'Its bands, colors and fills are in Settings…, this chart\'s own.';
+}
+// ---- in the Indicators dialog: one entry per VWAP on the chart ('vw:<key>'), as TradingView's VWAP settings: Inputs
+// (anchor period, the bands' kind, each band on or off with its multiplier) and Style (each line's look, each band pair's
+// fill, the prices on the price scale). Edited as flat values (vwDlgValues), kept as the chart's own (S.vwSet).
+const VW_MODES = [['sd', 'Standard deviation'], ['pct', 'Percentage']];
+function vwSchema() {
+  const out = [
+    { name: 'anchor', group: 'Inputs', label: 'Anchor period', choices: Object.values(VW_ANCHORS).map((x) => x.label),
+      description: 'Where it starts over: each session (17:00 CT), each regular-hours session, each week (Sunday 17:00 CT), month, quarter or year (at the 17:00 CT open of its first session).' },
+    { name: 'mode', group: 'Inputs', label: 'Bands calculation mode', choices: VW_MODES.map(([, t]) => t),
+      description: 'Standard deviation: of the prices traded since it started, weighted by volume. Percentage: of the VWAP (1 is 1% above and below).' }];
+  for (const j of [1, 2, 3]) {
+    out.push({ name: `b${j}`, group: 'Inputs', label: `Band ${j}`, type: 'bool' },
+      { name: `m${j}`, group: 'Inputs', label: `Band ${j} multiplier`, type: 'float', min: 0, max: 100, description: j === 1 ? 'Any value: 0.5, 1.5, 2.25...' : '' });
+  }
+  for (const [k, name] of AV_PLOTS) out.push({ name: `p_${k}`, group: 'Style', label: name, type: 'plot', kind: 'line' });
+  for (const j of [1, 2, 3]) out.push({ name: `f${j}`, group: 'Style', label: `Fill ${j}`, type: 'fill', description: `The shading between upper and lower band ${j}, drawn while band ${j} is on. Two fills on add up inside the smaller band.` });
+  out.push({ name: 'axis', group: 'Style', label: 'Prices on the price scale', type: 'bool', description: "Its lines' last values as labels on the price scale." });
+  return out;
+}
+function vwDlgValues(a) {
+  const v = { anchor: VW_ANCHORS[a.anchor].label, mode: VW_MODES.find(([m]) => m === a.mode)[1] };
+  a.bands.forEach((b, j) => { v[`b${j + 1}`] = b.on; v[`m${j + 1}`] = b.m; });
+  for (const [k] of AV_PLOTS) { const p = a.plots[k]; v[`p_${k}`] = { show: p.on, color: p.color, opacity: p.op, width: p.width, dash: p.style }; }
+  a.fills.forEach((f, j) => { v[`f${j + 1}`] = { show: f.on, color: f.color, opacity: f.op }; });
+  v.axis = a.axis;
+  return v;
+}
+// The dialog's values back as settings; a new color for the VWAP goes to the bands and fills that had its color, as the
+// anchored VWAP's does.
+function vwDlgRecord(key, v, was) {
+  const o = { anchor: Object.keys(VW_ANCHORS).find((k) => VW_ANCHORS[k].label === v.anchor) || was.anchor,
+    mode: VW_MODES.find(([, t]) => t === v.mode)?.[0] || 'sd', axis: !!v.axis,
+    bands: [1, 2, 3].map((j) => ({ on: !!v[`b${j}`], m: Number(v[`m${j}`]) })),
+    plots: Object.fromEntries(AV_PLOTS.map(([k]) => { const p = v[`p_${k}`]; return [k, { on: p.show !== false, color: p.color, op: p.opacity, width: p.width, style: p.dash }]; })),
+    fills: [1, 2, 3].map((j) => { const f = v[`f${j}`]; return { on: !!f.show, color: f.color, op: f.opacity }; }) };
+  const from = was.plots.v.color, to = o.plots.v.color;
+  if (to !== from) for (const q of [...AV_PLOTS.slice(1).map(([k]) => o.plots[k]), ...o.fills]) if (q.color === from) q.color = to;
+  return vwClean(o, key);
+}
+// Its defaults (Reset to defaults): as it started (vwStart), at its anchor period and in its color.
+const vwFresh = (key) => { const a = vwOf(key); return vwClean({ anchor: a.anchor, plots: { v: { color: a.plots.v.color } } }, key); };
+function vwAdapter(key) {
+  const values = () => vwDlgValues(vwOf(key)), defaults = () => vwDlgValues(vwFresh(key));
+  return {
+    key: `vw:${key}`, presetKey: 'vwap', std: true, title: vwName(key), version: '', colorFormat: 'hex', defaultsName: 'the defaults',
+    note: `${vwName(key)}, as TradingView's VWAP: worked out on the server from every trade, so alerts can watch it. This chart's own (on every device): saved for ${setWhere()} only. Presets are shared by every VWAP.`,
+    shown: () => !!S.st[key], show: (on) => hideStudy(key, !on),
+    schema: vwSchema, defaults,
+    overrides: () => { const v = values(), d = defaults(); return Object.fromEntries(Object.entries(v).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k]))); },
+    perSymbol: () => ({}), symbolNames: [],
+    async save(d) {
+      if (!(key in S.st)) return;   // taken off since
+      const b = [1, 2, 3].map((j) => Number(d[`m${j}`] ?? defaults()[`m${j}`]));
+      if (b.some((m) => !(m >= 0 && m <= 100))) throw new Error('Band multiplier: a number from 0 to 100');
+      S.vwSet = { ...S.vwSet, [key]: vwDlgRecord(key, { ...defaults(), ...d }, vwOf(key)) };
+      vwSave();
+      vwShowAll();
+    },
+    allMessage: () => {   // "The weekly VWAP", "The second weekly VWAP"
+      const { anchor, k } = vwPlace(key), which = k ? `${['second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'][k - 1]} ` : '';
+      return `The ${which}${VW_STUDY_NAMES[VW_STUDY[anchor]]} on every tab of every chart, layout and workspace takes these settings (its `
+        + 'bands, lines, fills and prices on the scale). A chart without one is left as it is; each keeps its own eye (shown or hidden).';
+    },
+    async applyAll(d) {   // here first (as Apply), then the VWAP of its period in the same place on every chart (vwAllCharts)
+      await this.save(d);
+      return { vw: true, key, ...vwPlace(key), rec: JSON.parse(JSON.stringify(vwOf(key))) };
+    },
+  };
+}
+// A VWAP's place among the chart's VWAPs of its anchor period: { anchor, k } (k 0: the chart's first weekly VWAP, 1 its
+// second...), the session and RTH VWAPs first, as vwKeys lists them (layout.js tkVwPut finds its twin on another chart).
+function vwPlace(key) {
+  const anchor = vwOf(key).anchor;
+  return { anchor, k: vwKeys().filter((k) => vwOf(k).anchor === anchor).indexOf(key) };
+}
+// Apply to all charts: these settings on the VWAP of the same period in the same place on every tab of every chart,
+// layout and workspace that has one. Resolves to how many other workspaces took it.
+async function vwAllCharts(vw) {
+  if (TK_CELL !== null) {   // a chart of a layout: the page around it does the rest
+    vwAllHere(vw);
+    window.parent.postMessage({ tk: true, type: 'all', key: 'vwaps', vw }, location.origin);
+    return 0;
+  }
+  if (!TK_MULTI) vwAllHere(vw);
+  return workspaces ? workspaces.vwAll(vw, -1) : 0;
+}
+function vwAllHere(vw) {
+  let n = 0;
+  for (const t of S.tabs) {
+    if (!t.own || t === ownTab()) continue;
+    const set = tkVwPut(t.own.vwaps, t.own.st, vw);
+    if (set !== t.own.vwaps) { t.own = { ...t.own, vwaps: set }; n += 1; }
+  }
+  if (n) saveTabs();
+  if (ownTab()) {   // the chart's shared set (its linked tabs)
+    const was = rawLocal('vwaps', {}), shared = tkVwPut(was, rawLocal('studies', {}), vw);
+    if (shared !== was) local.set('vwaps', JSON.stringify(shared));
+  }
+  const cur = tkVwPut(S.vwSet, S.st, vw);
+  if (cur !== S.vwSet) { S.vwSet = vwSetClean(cur); vwSave(); vwShowAll(); }
+}
+
+// ---- Opening range and session levels: their bars, what each copy draws, its Studies panel and settings ------------
+// The bars: 1-minute bars of the chart's symbol and hours, through a subscription of their own (its history, then live),
+// older ones from /api/older as far back as the days shown need; and the 1D bars of the same hours for the prior week and
+// month, asked again each trade date. One set for every copy on the chart. A replay leaves out the minutes from its
+// clock on.
+const orShown = () => (S.ext || !S.instruments[S.symbol] || calSpec() ? [] : orKeys().filter((k) => S.st[k]));
+const orOwnId = (id) => id >= 3e6 && id < 4e6;   // the subscriptions' ids (compare lines' are 1e6 on)
+function orFeed(again = false) {
+  if (!S.orRun.ready) return;
+  const want = orShown().length > 0, key = want ? `${S.symbol}|${S.rth ? 1 : 0}` : '';
+  if (key === S.orm.key && (!want || S.orm.ws === S.ws) && !again) { orBack(); orDaily(); orRender(); return; }
+  if (S.orm.id && S.orm.ws === S.ws) send({ op: 'unsub', id: S.orm.id });
+  // the same bars again (a reconnect, a gap fill): what it has stays until they come
+  const same = key && key === S.orm.key, open = S.ws?.readyState === 1;   // (not connected yet: asked for once it is, orRender)
+  S.orm = { key, id: 0, ws: null, bars: same ? S.orm.bars : [], busy: false, more: true, daily: same ? S.orm.daily : null, dailyFor: same ? S.orm.dailyFor : '',
+    dailyBusy: false };
+  if (want && open) {
+    Object.assign(S.orm, { id: 3e6 + ++S.orRun.seq, ws: S.ws });
+    send({ op: 'sub', id: S.orm.id, symbol: S.symbol, spec: '1m', rth: S.rth });
+  }
+  orRender();
+}
+const orBar = ({ t, o, h, l, c }) => ({ t, o, h, l, c });
+function orHistory(m) {
+  if (m.id !== S.orm.id) return orOwnId(m.id);   // an old one's answer: nobody's
+  S.orm.bars = m.bars.map(orBar);
+  S.orm.more = true;
+  orRender();
+  orBack();
+  orDaily();
+  return true;
+}
+function orBars(m) {
+  if (m.id !== S.orm.id) return orOwnId(m.id);
+  const a = S.orm.bars;
+  for (const x of m.bars) {
+    const last = a.at(-1), b = orBar(x);
+    if (last && b.t === last.t) a[a.length - 1] = b; else if (!last || b.t > last.t) a.push(b);
+  }
+  if (a.length > 40_000) a.splice(0, a.length - 30_000);
+  orSchedule();
+  return true;
+}
+function orReload(id) { if (id !== S.orm.id) return orOwnId(id); orFeed(true); return true; }
+// The trade dates its minutes hold before the replay clock (the first can be part of one).
+function orDayCount() {
+  const cut = S.replay ? S.replay.at : Infinity, seen = new Set();
+  for (const b of S.orm.bars) { if (b.t >= cut) break; seen.add(taTradeDay(b.t)); }
+  return seen.size;
+}
+// Older minutes, until they hold the days shown, the session before the first of them, and one more (it can be cut
+// short, so it is never a prior session: orCompute).
+async function orBack() {
+  const o = S.orm, need = Math.max(0, ...orShown().map((k) => orOf(k).days)) + 2;
+  if (o.busy || !o.more || !o.bars.length || orDayCount() >= need) return;
+  o.busy = true;
+  let again = false;   // its history came again meanwhile: from its first bar again
+  try {
+    let ask = o.bars[0].t;
+    for (let k = 0; k < 12 && o === S.orm && o.more && orDayCount() < need; k++) {
+      const top = o.bars[0].t, q = new URLSearchParams({ symbol: S.symbol, spec: '1m', before: ask, count: 5000, rth: S.rth, have: 0 });
+      const d = await api('GET', `/api/older?${q}`, undefined, { timeout: 60_000 });
+      if (o !== S.orm) return;
+      if (o.bars[0]?.t !== top) { again = true; return; }
+      const add = d.bars.filter((b) => b.t < top).map(orBar);
+      if (add.length) { o.bars = [...add, ...o.bars]; ask = add[0].t; } else if (d.next != null && d.next < ask) ask = d.next;
+      else { o.more = false; break; }
+      if (!d.more || d.fetching) { o.more = !!d.more; break; }
+      orRender();
+    }
+  } catch (e) { console.warn('opening range: older minutes', e); } finally { o.busy = false; if (again) setTimeout(orBack); }
+  if (o === S.orm) orRender();
+}
+const orWeekly = () => orShown().some((k) => { const v = orOf(k).levels; return v.wh.on || v.wl.on || v.mh.on || v.ml.on; });
+// The 1D bars for the prior week and month (the server's alerts read the same ones: study_alerts._or_daily).
+async function orDaily() {
+  const o = S.orm, last = o.bars.at(-1);
+  if (!last || o.dailyBusy || !orWeekly()) return;
+  const day = taTradeDay(S.replay ? Math.min(last.t, S.replay.at) : last.t);
+  if (o.dailyFor === day) return;
+  o.dailyBusy = true;
+  try {
+    const q = new URLSearchParams({ symbol: S.symbol, spec: '1D', before: Math.round((S.replay ? S.replay.at : Date.now()) + 86_400_000), count: 80, rth: S.rth, have: 0 });
+    const d = await api('GET', `/api/older?${q}`, undefined, { timeout: 60_000 });
+    if (o !== S.orm) return;
+    o.daily = d.bars.map(({ t, h, l }) => ({ t, h, l }));
+    o.dailyFor = day;
+  } catch (e) { console.warn('opening range: daily bars', e); } finally { o.dailyBusy = false; }
+  if (o === S.orm) orRender();
+}
+// A price between ticks (a mid, an extension) with the decimals it needs, up to 4 more than the instrument's.
+function orFmt(v) {
+  const t = inst().tick_size, d = inst().decimals;
+  if (v == null || !Number.isFinite(v)) return '–';
+  if (Math.abs(v / t - Math.round(v / t)) < 1e-6) return px(v);
+  for (let k = 1; k <= 4; k++) if (Math.abs(v * 10 ** (d + k) - Math.round(v * 10 ** (d + k))) < 1e-6) return v.toFixed(d + k);
+  return v.toFixed(d + 4);
+}
+// A window's name: its own, else "OR 15", "OR 60 Globex", "OR 30 02:00", "OR Globex to RTH" (as the server's orng.describe).
+function orWinName(w) {
+  const at = { rth: 'RTH', globex: 'Globex', london: 'London' }[w.start] || w.start;
+  return w.name || (w.to ? `OR ${at} to ${OR_ENDS[w.to]}` : `OR ${w.min}${w.start === 'rth' ? '' : ` ${at}`}`);
+}
+// The time a chart bar's values are as of: its close (the next bar's open; the forming one's, now).
+function orBarEnd(j) {
+  const b = S.bars[j], next = S.bars[j + 1];
+  if (!next) return Infinity;
+  return isTime() ? Math.min(b.t + specSeconds(S.spec) * 1000, next.t) : next.t;
+}
+const orAt = (color, op) => indAlpha(color, op);
+// What one copy draws, from the minutes: for each day shown, its windows (box, high, low, mid, extensions) and the
+// session's levels; labels and price-scale tags on the latest day's only.
+function orBuild(key) {
+  const x = S.orx[key] = { days: [], j: [], items: [], tags: [] }, a = orOf(key), o = S.orm;
+  if (!S.st[key] || !orShown().includes(key) || !o.bars.length || !S.bars.length || o.key !== `${S.symbol}|${S.rth ? 1 : 0}`) return x;
+  setSessionHolidays(S.holidays, inst().calendar || 'equity');
+  const cut = S.replay ? S.replay.at : null, asOf = cut ?? Date.now(), rth = inst().rth || null;
+  x.days = orCompute(o.bars, { rth, rthOnly: !!(S.rth && rth), windows: a.wins, days: a.days, asOf, cut });
+  const last = x.days.length - 1, items = x.items, per = orWeekly() && o.daily ? (d) => orPeriods(o.daily, d.day) : () => ({ week: null, month: null });
+  x.days.forEach((d, di) => {
+    const latest = di === last, live = latest && asOf < d.end;
+    // its chart bars: from the one holding its first minute (a session that starts inside a bar: the sim's, a gap's end)
+    let j0 = barIndexTo(S.bars, d.start);
+    if (j0 < 0 || taTradeDay(S.bars[j0].t) !== d.day) j0 = barIndexFrom(S.bars, d.start);
+    const j1 = barIndexTo(S.bars, d.end - 1);
+    x.j.push(j0 >= 0 && j1 >= j0 ? [j0, j1] : null);
+    const line = (t0, t1, price, look, color, label, right) => {
+      items.push({ k: 'line', t0, t1, price, color: orAt(color, look.op), width: look.width, dash: look.style, label: latest ? label : '', right: right && live, textColor: color });
+      if (latest) x.tags.push({ price, color });
+    };
+    a.wins.forEach((w, i) => {
+      const r = d.wins[i];
+      if (!w.on || !r) return;
+      const name = orWinName(w);
+      if (a.box && a.boxOp > 0) {
+        items.push({ k: 'box', t0: r.start, t1: r.end, live: !r.done, hi: r.hi, lo: r.lo, fill: orAt(w.color, a.boxOp), edge: orAt(w.color, Math.min(100, a.boxOp * 3)),
+          tag: name, color: w.color });
+      }
+      if (!r.done || r.lineEnd <= r.end) return;
+      const L = a.lines, span = r.hi - r.lo, right = asOf < r.lineEnd;
+      if (L.h.on) line(r.end, r.lineEnd, r.hi, L.h, w.color, `${name} high`, right);
+      if (L.l.on) line(r.end, r.lineEnd, r.lo, L.l, w.color, `${name} low`, right);
+      if (L.m.on) line(r.end, r.lineEnd, (r.hi + r.lo) / 2, L.m, w.color, `${name} mid`, right);
+      if (a.extOn && L.x.on) {
+        for (const m of a.ext) {
+          line(r.end, r.lineEnd, r.hi + m * span, L.x, w.color, `${name} +${m}x`, right);
+          line(r.end, r.lineEnd, r.lo - m * span, L.x, w.color, `${name} -${m}x`, right);
+        }
+      }
+    });
+    const V = a.levels, steps = ['hi', 'lo', 'mid'].filter((k) => V[k].on), [jj0, jj1] = x.j.at(-1) || [];
+    if (steps.length && jj0 != null) {   // as each bar closes (NinjaTrader's Current Day OHL)
+      const vals = { hi: new Float64Array(jj1 - jj0 + 1), lo: new Float64Array(jj1 - jj0 + 1), mid: new Float64Array(jj1 - jj0 + 1) };
+      for (let j = jj0; j <= jj1; j++) {
+        const hl = orDevAt(o.bars, d, orBarEnd(j));
+        vals.hi[j - jj0] = hl ? hl[0] : NaN;
+        vals.lo[j - jj0] = hl ? hl[1] : NaN;
+        vals.mid[j - jj0] = hl ? (hl[0] + hl[1]) / 2 : NaN;
+      }
+      for (const k of steps) {
+        const L = V[k], v = vals[k], end = v[v.length - 1];
+        items.push({ k: 'step', j0: jj0, j1: jj1, vals: v, t1: d.end, color: orAt(L.color, L.op), width: L.width, dash: L.style, label: latest ? L.text : '',
+          lastPrice: end, right: live, textColor: L.color });
+        if (latest && Number.isFinite(end)) x.tags.push({ price: end, color: L.color });
+      }
+    }
+    if (V.open.on) line(d.start, d.end, d.open, V.open, V.open.color, V.open.text, true);
+    if (V.rth.on && d.rthAt != null) line(d.rthAt, d.rthEnd, d.rthOpen, V.rth, V.rth.color, V.rth.text, asOf < d.rthEnd);
+    if (V.ph.on) line(d.start, d.end, d.prior.hi, V.ph, V.ph.color, V.ph.text, true);
+    if (V.pl.on) line(d.start, d.end, d.prior.lo, V.pl, V.pl.color, V.pl.text, true);
+    if (V.pc.on) line(d.start, d.end, d.prior.close, V.pc, V.pc.color, V.pc.text, true);
+    const p = per(d);
+    for (const [k, pp, side] of [['wh', p.week, 'hi'], ['wl', p.week, 'lo'], ['mh', p.month, 'hi'], ['ml', p.month, 'lo']]) {
+      if (V[k].on && pp) line(d.start, d.end, pp[side], V[k], V[k].color, V[k].text, true);
+    }
+  });
+  return x;
+}
+function orPrimOf(key) {
+  if (!orPrims[key]) {
+    const p = orPrims[key] = new OrLevelsPrimitive(() => orState(key));
+    candles.attachPrimitive(p);
+    layerZ(p);
+    // its labels: in front of the bars whatever its layer, as drawings are (not in the layers: never moved)
+    p.labels = new OrLevelsPrimitive(() => orState(key), 'labels');
+    candles.attachPrimitive(p.labels);
+  }
+  return orPrims[key];
+}
+function orState(key) {
+  const x = S.orx[key], a = orOf(key);
+  if (!x || !x.items.length || !S.st[key]) return null;
+  return { items: x.items, tags: x.tags, bars: S.bars, periodMs: isTime() && !calSpec() ? specSeconds(S.spec) * 1000 : 0, labels: a.labels, axis: a.axis,
+    fmt: orFmt, font: Math.max(10, Math.round(S.cs.fontSize * 0.92)), bg: `${S.cs.bg}${S.cs.bg.length === 7 ? 'e6' : ''}`, avoid: orAvoid(), taken: orNames(key) };
+}
+// Where the names of the copies before this one are (all, with no key): the next copy's, and the indicators' level names
+// (indNameSpots), go around them. In the order they are drawn, so each paint has the ones it just drew.
+function orNames(key) {
+  const out = [];
+  for (const k of Object.keys(orPrims)) {
+    if (k === key) break;
+    if (S.st[k]) out.push(...orPrims[k].labels.shown);
+  }
+  return out;
+}
+// Where the legend's rows and the data window sit over the chart (its coordinates): no label goes under them. Measured
+// at most every quarter second (each paint asks).
+let orAvoidAt = 0, orAvoidBoxes = [];
+function orAvoid() {
+  const now = performance.now();
+  if (now - orAvoidAt < 250) return orAvoidBoxes;
+  orAvoidAt = now;
+  const c = $('#chart').getBoundingClientRect();
+  orAvoidBoxes = [...document.querySelectorAll('#legend, #bars-bs, #dwin:not([hidden]), #legend-st .lg-row, #legend-st .lg-fold')].map((e) => {
+    const r = e.getBoundingClientRect(), t = e.querySelector('.lg-t'), w = t ? Math.min(r.width, t.scrollWidth + 50) : r.width;
+    return { x0: r.left - c.left, y0: r.top - c.top, x1: r.left - c.left + w, y1: r.bottom - c.top };
+  }).filter((b) => b.x1 > b.x0 && b.y1 > b.y0);
+  return orAvoidBoxes;
+}
+// The room their labels take right of the last bar, in px: the longest of the latest day's that run on past it, as
+// "OR 15 high 6812.25" (two at one price share one, as "OR 15 low, Low 6796.75"); 0 with none.
+function orLabelRoom() {
+  const at = new Map();   // price -> its label as drawn: the names at it, then the price
+  for (const k of orShown()) {
+    if (!orOf(k).labels) continue;
+    for (const it of S.orx[k]?.items || []) {
+      const p = it.lastPrice ?? it.price;
+      if (it.right && it.label && Number.isFinite(p)) at.set(p, `${at.has(p) ? `${at.get(p)}, ` : ''}${it.label}`);
+    }
+  }
+  const chars = Math.max(0, ...[...at].map(([p, names]) => names.length + orFmt(p).length + 1));
+  return chars ? Math.ceil(chars * Math.max(10, Math.round(S.cs.fontSize * 0.92)) * 0.56) + 14 : 0;
+}
+// Every copy again (the bars, the minutes or a setting changed), and the ones gone taken off.
+function orRender() {
+  if (!S.orRun.ready) return;
+  // another symbol or session, or a new connection (the chart's history comes after each): its minutes asked for first
+  const want = orShown().length ? `${S.symbol}|${S.rth ? 1 : 0}` : '';
+  if ((want !== S.orm.key || (want && S.orm.ws !== S.ws)) && S.ws?.readyState === 1) { orFeed(); return; }
+  clearTimeout(S.orRun.frame);
+  S.orRun.frame = 0;
+  for (const k of Object.keys(orPrims)) if (!(k in S.st)) { candles.detachPrimitive(orPrims[k]); candles.detachPrimitive(orPrims[k].labels); delete orPrims[k]; delete S.orx[k]; }
+  for (const k of orKeys()) {
+    if (!S.st[k] && !orPrims[k]) continue;
+    orBuild(k);
+    orPrimOf(k).update();
+    orPrimOf(k).labels.update();
+  }
+  const room = orLabelRoom();   // the right margin for their labels, when that changes
+  if (room !== S.orRun.room) { S.orRun.room = room; amtLayout(); }
+  if (orShown().length) { orBack(); orDaily(); }   // a replay's clock, more days shown: older minutes; a new day: its 1D bars
+  if (S.cs.dataWin && !S.hovering) dataWindow(S.lastBar);
+}
+// Live trades: drawn again at most every 150 ms (the server sends bar updates in batches that often).
+function orSchedule() {
+  if (S.orRun.ready && !S.orRun.frame && orShown().length) S.orRun.frame = setTimeout(() => { S.orRun.frame = 0; orRender(); if (!S.hovering) legend(S.lastBar); }, 150);
+}
+// A copy's values at chart bar i, for the legend and the data window: [label, value, color] of each line it draws there.
+function orValues(key, i) {
+  const x = S.orx[key], a = orOf(key), out = [];
+  if (!x || i < 0 || i >= S.bars.length) return out;
+  const k = x.j.findIndex((r) => r && r[0] <= i && i <= r[1]);
+  if (k < 0) return out;
+  const d = x.days[k], T = orBarEnd(i), t = S.bars[i].t;
+  a.wins.forEach((w, n) => {
+    const r = d.wins[n];
+    if (!w.on || !r || T < r.end || t >= r.lineEnd) return;
+    const name = orWinName(w), span = r.hi - r.lo;
+    if (a.lines.h.on) out.push([`${name} high`, r.hi, w.color]);
+    if (a.lines.l.on) out.push([`${name} low`, r.lo, w.color]);
+    if (a.lines.m.on) out.push([`${name} mid`, (r.hi + r.lo) / 2, w.color]);
+    if (a.extOn && a.lines.x.on) for (const m of a.ext) out.push([`${name} +${m}x`, r.hi + m * span, w.color], [`${name} -${m}x`, r.lo - m * span, w.color]);
+  });
+  const V = a.levels, hl = orDevAt(S.orm.bars, d, T);
+  if (hl) {
+    if (V.hi.on) out.push([V.hi.text || 'High', hl[0], V.hi.color]);
+    if (V.lo.on) out.push([V.lo.text || 'Low', hl[1], V.lo.color]);
+    if (V.mid.on) out.push([V.mid.text || 'Mid', (hl[0] + hl[1]) / 2, V.mid.color]);
+  }
+  if (V.open.on) out.push([V.open.text || 'Open', d.open, V.open.color]);
+  if (V.rth.on && d.rthAt != null && T > d.rthAt && t < d.rthEnd) out.push([V.rth.text || 'RTH open', d.rthOpen, V.rth.color]);
+  if (V.ph.on) out.push([V.ph.text || 'Prior high', d.prior.hi, V.ph.color]);
+  if (V.pl.on) out.push([V.pl.text || 'Prior low', d.prior.lo, V.pl.color]);
+  if (V.pc.on) out.push([V.pc.text || 'Prior close', d.prior.close, V.pc.color]);
+  if (orWeekly() && S.orm.daily) {
+    const p = orPeriods(S.orm.daily, d.day);
+    for (const [lk, pp, side] of [['wh', p.week, 'hi'], ['wl', p.week, 'lo'], ['mh', p.month, 'hi'], ['ml', p.month, 'lo']]) if (V[lk].on && pp) out.push([V[lk].text, pp[side], V[lk].color]);
+  }
+  return out;
+}
+function orDataCells(i) {
+  const out = [];
+  for (const k of orShown()) for (const [n, v] of orValues(k, i)) out.push([n, orFmt(v)]);
+  return out;
+}
+// Its legend row: its name, then each window's high and low and each level's name and value, in their colors (at the
+// crosshair). The mids and extensions are in the data window.
+function orLegendRow(key) {
+  const i = S.hoverIdx >= 0 && S.hoverIdx < S.bars.length ? S.hoverIdx : S.bars.length - 1, name = orName(key, true), parts = [[name, '']];
+  let win = '';
+  const names = new Set(orOf(key).wins.map(orWinName));
+  for (const [label, v, color] of orValues(key, i)) {
+    const m = /^(.+) (high|low|mid|[+-][\d.]+x)$/.exec(label), w = m && names.has(m[1]) ? m : null;
+    if (w && w[2] !== 'high' && w[2] !== 'low') continue;
+    if (w && w[1] !== win) { win = w[1]; parts.push([` ${win}`, color]); }
+    parts.push([w ? ` ${orFmt(v)}` : ` ${label} ${orFmt(v)}`, color]);
+  }
+  // a day's levels need the two sessions before it (the prior one whole): a new install says so instead of nothing
+  if (parts.length === 1 && S.orm.bars.length && !S.orx[key]?.days.length && !S.orm.busy) parts.push([' needs 2 earlier sessions stored', '']);
+  return { id: key, text: name, eye: true, parts };
+}
+
+// One copy's settings changed (patch: what changes): kept as this chart's, drawn, and the menu and legend again.
+function orSetOne(key, patch) {
+  S.orSet = { ...S.orSet, [key]: orClean({ ...orOf(key), ...patch }, key) };
+  orSave();
+  orShowAll();
+}
+function orShowAll() {
+  applyStudyVisibility();
+  stRender();
+  legend(S.lastBar);
+  indDlg.refresh();
+}
+// Another copy on the chart (+ Add another): the next key, the next window length the chart's copies don't have, in its
+// own color, without the session levels. Returns its key.
+function orAdd(set = null) {
+  const keys = orKeys();
+  if (keys.length > OR_MORE) { toast(`Up to ${OR_MORE + 1} on a chart`); return null; }
+  let n = 2;
+  while (`orng_${n}` in S.st) n += 1;
+  const k = `orng_${n}`, taken = keys.filter((x) => S.st[x] || x in S.stHidden).flatMap((x) => orOf(x).wins.filter((w) => w.start === 'rth').map((w) => w.min));
+  S.orSet = { ...S.orSet, [k]: orClean(set ? { ...orStart(k), ...set.settings } : orStart(k, taken), k) };
+  orSave();
+  S.st[k] = true;
+  if (TK_MULTI) { workspaces.toActive({ type: 'study', key: k, on: true }); stRender(); return k; }
+  studiesChanged(k);
+  setLayers(S.layers);
+  return k;
+}
+// One of the ready-made sets (OR_SETS): the copy that has its windows turned on, else another copy with them (what is on
+// the chart stays as it is).
+const orHas = (k, set) => JSON.stringify(orOf(k).wins) === JSON.stringify(orClean(set.settings, k).wins);
+function orReady(set) {
+  const has = orKeys().find((k) => orHas(k, set));
+  if (!has) orAdd(set); else if (!S.st[has]) stSet(stItem(has), true);
+}
+// One of the others taken off (its box unticked, Remove): its settings go too.
+function orRemove(k) {
+  if (!OR_RE.test(k) || !(k in S.st)) return;
+  if (k in S.stHidden) { delete S.stHidden[k]; saveHidden(); }
+  delete S.st[k];
+  const { [k]: _, ...rest } = S.orSet;
+  S.orSet = rest;
+  orSave();
+  if (TK_MULTI) { workspaces.toActive({ type: 'study', key: k, on: null }); stRender(); return; }
+  studiesChanged(k);
+  setLayers(S.layers);
+  if (stOpen === k) stOpen = '';
+}
+// A tab's, a template's or (a layout's chart) the page's: their settings, and the others on and off as st has them.
+function orFollow(set, st = null) {
+  const was = JSON.stringify(S.orSet);
+  S.orSet = orSetClean(set);
+  if (st) {
+    for (const k of Object.keys(S.st)) if (OR_RE.test(k) && !(k in st)) delete S.st[k];
+    for (const k of Object.keys(st)) if (OR_RE.test(k) && typeof st[k] === 'boolean' && S.st[k] !== st[k]) S.st[k] = st[k];
+  }
+  if (JSON.stringify(S.orSet) !== was || st) orShowAll();
+}
+// Its Studies panel: what it draws, Settings…, + Add another, Remove.
+{
+  const p = document.createElement('div');
+  p.className = 'stp';
+  p.dataset.p = 'orng';
+  p.innerHTML = `<p class="hint" id="or-info"></p>
+  <div class="row" id="or-sets"></div>
+  <div class="row"><button type="button" id="or-set" title="Windows, extensions, session levels, colors">Settings…</button><span class="grow"></span>
+  <button type="button" id="or-more" title="Another one on this chart, with settings of its own">+ Add another</button><button type="button" id="or-del" hidden>Remove</button></div>`;
+  $('#st-panels').append(p);
+}
+function renderOrPanel(p, it) {
+  const key = it.key, a = orOf(key), first = !it.inst && !S.st[key];
+  p.dataset.k = key;
+  const wins = a.wins.filter((w) => w.on).map(orWinName), lv = OR_LEVELS.filter(([k]) => a.levels[k].on).map(([, name]) => name.toLowerCase());
+  const r = inst().rth, why = calSpec() ? ' Intraday charts only: on a D, W or M chart it draws nothing.' : '';
+  $('#or-info').textContent = `${wins.length ? `${wins.join(', ')}${a.extOn ? ` with ${a.ext.map((m) => `${m}x`).join(', ')} extensions` : ''}` : 'No opening range'}`
+    + `${lv.length ? `; ${lv.join(', ')}` : ''}. ${a.days === 1 ? 'Today only' : `The last ${a.days} days`}. Times in CT; the RTH open is ${r ? `${r[0]} CT for ${S.symbol}` : 'not set'}.`
+    + ` Worked out from 1-minute bars, the same on every timeframe and bar type.${why}`;
+  $('#or-set').onclick = () => { if (!S.st[key] && !(key in S.stHidden)) stSet(it, true); openInd(`or:${key}`); };
+  const more = $('#or-more'), del = $('#or-del');
+  more.textContent = first ? '+ Add' : '+ Add another';
+  more.disabled = !first && orKeys().length > OR_MORE;
+  more.onclick = () => {
+    if (first) { stSet(it, true); return; }
+    const k = orAdd();
+    if (k) { stOpen = k; renderStudiesMenu(); if (!TK_MULTI) openInd(`or:${k}`); }
+  };
+  del.hidden = !it.inst;
+  del.onclick = () => orRemove(key);
+  $('#or-sets').replaceChildren(...OR_SETS.map((set) => {
+    const there = orKeys().some((k) => S.st[k] && orHas(k, set));
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `+ ${set.name}`, disabled: there, title: there ? 'On the chart' : 'Adds these windows, with what is on the chart left as it is' });
+    b.onclick = () => { orReady(set); renderStudiesMenu(); };
+    return b;
+  }));
+}
+// ---- in the Indicators dialog: one entry per copy ('or:<key>'), groups Inputs (windows, extensions, days), Style (the
+// box, the range lines, labels), Levels (the session's) and Price scale; kept as the chart's own (S.orSet).
+function orSchema() {
+  return [
+    { name: 'wins', group: 'Inputs', label: 'Opening range windows', type: 'orwins', presets: OR_PRESETS, colors: OR_COLORS, most: OR_WIN_MAX, max: OR_MIN_MAX,
+      starts: [['rth', 'RTH open'], ['globex', 'Globex open'], ['london', 'London open'], ['custom', 'Time (CT)']], ends: [['london', 'To London open'], ['rth', 'To RTH open'], ['close', 'To RTH close']], bad: orWinBad,
+      description: 'Each window: its name, its length (5, 15, 30, 60 minutes, any other, or up to London\'s open or the RTH open or close), where it starts (the RTH open, the 17:00 CT Globex open, London\'s 08:00, or a time in CT) and its color. '
+        + 'Its high, low and mid run from its end to the session\'s close (the RTH close for one that starts in regular hours). The RTH times are the symbol\'s own. London\'s 08:00 is 02:00 CT, and 03:00 CT for the few weeks a year when only one of the two has changed its clocks. '
+        + 'Two sets are ready made, in Presets and in the Studies row of this one: Asia, London and New York, and the overnight range.' },
+    { name: 'extOn', group: 'Inputs', label: 'Extensions', type: 'bool', description: 'Lines a multiple of the range above the high and below the low.' },
+    { name: 'ext', group: 'Inputs', label: 'Extension multiples', type: 'string', description: 'Multiples of the range, separated by commas: 0.5, 1, 2 draws lines half a range, one range and two ranges above the high and below the low.' },
+    { name: 'days', group: 'Inputs', label: 'Days shown', type: 'int', min: 1, max: OR_DAYS_MAX, description: '1: today only (the latest session). Labels and price-scale tags are on the latest day\'s lines only.' },
+    { name: 'box', group: 'Style', label: 'Shade the window', type: 'bool', description: 'A box over the window, from its high to its low, in its color.' },
+    { name: 'boxOp', group: 'Style', label: 'Box opacity', type: 'int', min: 0, max: 100 },
+    ...OR_LINES.map(([k, name]) => ({ name: `p_${k}`, group: 'Style', label: name, type: 'plot', kind: 'line', nocolor: true, description: k === 'h' ? 'In each window\'s color.' : '' })),
+    { name: 'labels', group: 'Style', label: 'Labels on the lines', type: 'bool', description: 'Each line\'s name and price at its right end; two at one price share one label.' },
+    ...OR_LEVELS.map(([k, name]) => ({ name: `l_${k}`, group: 'Levels', label: name, type: 'plot', kind: 'line', text: true,
+      description: { hi: 'The session\'s high so far, as of each bar (a session: the trade date, from the 17:00 CT open).', ph: 'The session before\'s high, low and close.',
+        pc: 'The last trade before the session\'s regular-hours close (15:00 CT on ES and NQ, 13:30 CL, 12:30 GC; earlier on a half day), not CME\'s settlement.',
+        rth: 'The first trade at or after the regular-hours open, from there to the regular-hours close.', wh: 'The week before\'s high and low (Monday to Friday trade dates).',
+        mh: 'The month before\'s high and low.' }[k] || '' })),
+    { name: 'axis', group: 'Price scale', label: 'Labels on the price scale', type: 'bool', description: 'The latest day\'s lines\' prices on the price scale.' },
+  ];
+}
+// Why a window can't be on this symbol ('' if it can): it ends where it starts, or before.
+function orWinBad(w) {
+  if (!w.to) return '';
+  const rth = inst().rth || null, day = sessionDay(Date.now()), s = orWinStart(day, w.start, rth), e = orWinEnd(day, w.to, orEnds(day, rth, false), rth);
+  return !orEndOk(w.to, w.start) || (s != null && e != null && e <= s) ? 'it would end before it starts' : '';
+}
+const orExtText = (ext) => ext.join(', ');
+function orDlgValues(a) {
+  const v = { wins: a.wins.map((w) => ({ ...w })), extOn: a.extOn, ext: orExtText(a.ext), days: a.days, box: a.box, boxOp: a.boxOp, labels: a.labels, axis: a.axis };
+  for (const [k] of OR_LINES) { const p = a.lines[k]; v[`p_${k}`] = { show: p.on, color: '#808080', opacity: p.op, width: p.width, dash: p.style }; }
+  for (const [k] of OR_LEVELS) { const p = a.levels[k]; v[`l_${k}`] = { show: p.on, color: p.color, opacity: p.op, width: p.width, dash: p.style, text: p.text }; }
+  return v;
+}
+function orDlgRecord(key, v) {
+  const ext = String(v.ext ?? '').split(/[\s,;]+/).filter(Boolean).map(Number);
+  return orClean({ wins: v.wins, extOn: !!v.extOn, ext, days: v.days, box: !!v.box, boxOp: v.boxOp, labels: !!v.labels, axis: !!v.axis,
+    lines: Object.fromEntries(OR_LINES.map(([k]) => { const p = v[`p_${k}`]; return [k, { on: p.show !== false, op: p.opacity, width: p.width, style: p.dash }]; })),
+    levels: Object.fromEntries(OR_LEVELS.map(([k]) => { const p = v[`l_${k}`]; return [k, { on: p.show !== false, color: p.color, op: p.opacity, width: p.width, style: p.dash, text: p.text }]; })) }, key);
+}
+// Its defaults (Reset to defaults): as a new one of its place starts (orStart).
+const orFresh = (key) => orClean(orStart(key), key);
+function orAdapter(key) {
+  const values = () => orDlgValues(orOf(key)), defaults = () => orDlgValues(orFresh(key));
+  const where = () => (key === 'orng' ? 'the first' : `the ${['', '', 'second', 'third', 'fourth'][Number(OR_RE.exec(key)[1])]}`);
+  return {
+    key: `or:${key}`, presetKey: 'orng', std: true, title: orName(key), version: '', colorFormat: 'hex', defaultsName: 'the defaults',
+    note: `${orName(key)}: opening ranges and the session's levels, from 1-minute bars (every timeframe and bar type draws the same; alerts too). This chart's own (on every device): saved for ${setWhere()} only. Times are Central Time. Presets are shared by every copy.`,
+    shown: () => !!S.st[key], show: (on) => hideStudy(key, !on),
+    schema: orSchema, defaults, builtins: () => OR_SETS,
+    overrides: () => { const v = values(), d = defaults(); return Object.fromEntries(Object.entries(v).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k]))); },
+    perSymbol: () => ({}), symbolNames: [],
+    async save(d) {
+      if (!(key in S.st)) return;   // taken off since
+      const v = { ...defaults(), ...d }, ext = String(v.ext ?? '').split(/[\s,;]+/).filter(Boolean).map(Number);
+      if (ext.some((m) => !(m > 0 && m <= 100))) throw new Error('Extension multiples: numbers above 0, up to 100, separated by commas');
+      if (!(Number.isInteger(v.days) && v.days >= 1 && v.days <= OR_DAYS_MAX)) throw new Error(`Days shown: 1 to ${OR_DAYS_MAX}`);
+      S.orSet = { ...S.orSet, [key]: orDlgRecord(key, v) };
+      orSave();
+      orShowAll();
+    },
+    allMessage: () => `${where()[0].toUpperCase()}${where().slice(1)} Opening range on every tab of every chart, layout and workspace takes these settings. A chart without one is left as it is; each keeps its own eye (shown or hidden).`,
+    async applyAll(d) {   // here first (as Apply), then the same copy on every chart (env.allCharts: orAllCharts)
+      await this.save(d);
+      return { or: true, key, rec: JSON.parse(JSON.stringify(orOf(key))) };
+    },
+  };
+}
+// Apply to all charts: these settings on the copy with the same key on every tab of every chart, layout and workspace
+// that has it (the first one: every chart, on or off). Resolves to how many other workspaces took it.
+async function orAllCharts(or) {
+  if (TK_CELL !== null) {   // a chart of a layout: the page around it does the rest
+    orAllHere(or);
+    window.parent.postMessage({ tk: true, type: 'all', key: 'orngs', or }, location.origin);
+    return 0;
+  }
+  if (!TK_MULTI) orAllHere(or);
+  return workspaces ? workspaces.orAll(or, -1) : 0;
+}
+function orAllHere(or) {
+  let n = 0;
+  for (const t of S.tabs) {
+    if (!t.own || t === ownTab()) continue;
+    const set = tkOrPut(t.own.orngs, t.own.st, or);
+    if (set !== t.own.orngs) { t.own = { ...t.own, orngs: set }; n += 1; }
+  }
+  if (n) saveTabs();
+  if (ownTab()) {   // the chart's shared set (its linked tabs)
+    const was = rawLocal('orngs', {}), shared = tkOrPut(was, rawLocal('studies', {}), or);
+    if (shared !== was) local.set('orngs', JSON.stringify(shared));
+  }
+  const cur = tkOrPut(S.orSet, S.st, or);
+  if (cur !== S.orSet) { S.orSet = orSetClean(cur); orSave(); orShowAll(); }
+}
+S.orRun.ready = true;
+
+// ---- ES levels on SPX ('lvidx'; studies.js ixBuild, drawIxLevels): the future's daily levels on a free-data chart of
+// its index (SPX: ES's, NDX: NQ's), each day converted with its own basis, ES minus SPX fixed at 08:31 CT, and before it
+// a provisional one from the session before's close, dashed. The server works the days out (index_levels.py); they are
+// asked for again as its answer says (every minute, every 10 s around the open) and at once when the levels change.
+// Its settings are the chart's own (tabSet().lvidx: what differs from ixClean's), edited in the Indicators dialog. ------
+const IX_MAX_DAYS = 60;
+S.ix = { want: '', ans: null, err: '', timer: 0, x: { days: [], latest: null }, set: ixClean(null), room: 0 };
+function ixSet() { return ixClean(tabSet().lvidx); }
+function ixFut() { return ixFutureOf(ixSet(), S.symbol); }
+// Whether it draws here: on, on a free-data chart of its future's index.
+function ixHere() { return !!S.st.lvidx && !!S.ext && !!ixFut() && IX_PAIRS[ixFut()].charts.includes(String(S.symbol).toUpperCase()); }
+function ixTitle(fut = ixFut() || 'ES') { return `${fut} levels on ${IX_PAIRS[fut].index}`; }
+// The trading days to ask for: back to the chart's first bar (its weekdays; the server leaves out the holidays), 1 to 60.
+function ixDays() {
+  if (!S.bars.length) return 1;
+  return Math.max(1, Math.min(IX_MAX_DAYS, Math.ceil((Date.now() - S.bars[0].t) / 86_400_000 * 5 / 7) + 2));
+}
+// The chart's bars, symbol or the study changed: asked for when what it needs is not what it has, else drawn again.
+function ixSync() {
+  const fut = ixHere() && S.bars.length ? ixFut() : null;
+  const want = fut ? `${S.symbol}|${fut}|${ixDays()}|${S.replay ? Math.round(S.replay.at) : ''}` : '';
+  if (want !== S.ix.want) {
+    if (!want || !S.ix.want.startsWith(`${S.symbol}|${fut}|`)) S.ix.ans = null;   // another chart: none of the last one's
+    S.ix.want = want;
+    clearTimeout(S.ix.timer);
+    if (want) ixRequest();
+  }
+  ixRender();
+}
+async function ixRequest() {
+  clearTimeout(S.ix.timer);
+  const want = S.ix.want, [, fut, days] = want.split('|');
+  if (!want) return;
+  try {
+    const d = await api('GET', `/api/index_levels/${fut}?days=${days}${S.replay ? `&until=${Math.round(S.replay.at)}` : ''}`);
+    if (S.ix.want !== want) return;
+    S.ix.ans = d;
+    S.ix.err = '';
+  } catch (e) {
+    if (S.ix.want !== want) return;
+    S.ix.err = e.message;   // the last answer stays
+  }
+  ixRender();
+  if (!S.replay) S.ix.timer = setTimeout(ixRequest, Math.max(5000, S.ix.ans?.poll_ms || 60_000));
+}
+// The levels changed (a new publication, the levels file): the future's answer again at once.
+function ixLevelsMsg(sym) {
+  if (S.ix.want && S.ix.want.split('|')[1] === levelsRootOf(sym)) ixRequest();
+}
+const levelsRootOf = (sym) => ({ MES: 'ES', MNQ: 'NQ' }[sym] || sym);
+function ixRender() {
+  S.ix.set = ixSet();
+  const ans = ixHere() && S.ix.ans?.future === ixFut() ? S.ix.ans : null;
+  S.ix.x = ixBuild(ans, S.bars, S.ix.set, { cal: calSpec(), now: S.replay ? S.replay.at : Date.now() });
+  ixPrim.update();
+  ixPrim.labels.update();
+  const room = ixLabelRoom();   // the right margin for the latest day's labels, when that changes
+  if (room !== S.ix.room) { S.ix.room = room; amtLayout(); }
+  if (!S.hovering) legend(S.lastBar);
+}
+// The room the latest day's labels take right of the last bar (its lines running on past it), in px; 0 with none.
+function ixLabelRoom() {
+  const d = S.ix.x.latest, set = S.ix.set;
+  if (!d || !d.live || set.labels === 'none') return 0;
+  const chars = Math.max(d.prov ? 34 : 0, ...d.lines.map(([name, es, px]) => ixName(name, set).length + px.toFixed(2).length + 1
+    + (set.labels === 'es' ? es.toFixed(2).length + 6 : 0)));
+  return Math.ceil(chars * Math.max(10, Math.round(S.cs.fontSize * 0.92)) * 0.56) + 14;
+}
+function ixState() {
+  if (!S.st.lvidx || !S.ix.x.latest) return null;
+  return { x: S.ix.x, bars: S.bars, set: S.ix.set, fmt: (v) => v.toFixed(2), font: Math.max(10, Math.round(S.cs.fontSize * 0.92)),
+    bg: `${S.cs.bg}${S.cs.bg.length === 7 ? 'e6' : ''}`, dim: C.dim, avoid: orAvoid(), cal: calSpec(), future: S.ix.ans?.future || 'ES' };
+}
+const ixPrim = new IxLevelsPrimitive(() => ixState());
+ixPrim.labels = new IxLevelsPrimitive(() => ixState(), 'labels');   // in front of the bars whatever its layer, as drawings are
+candles.attachPrimitive(ixPrim);
+candles.attachPrimitive(ixPrim.labels);
+// The day the legend and the data window speak of: the one under the crosshair, else the latest (the one still to open
+// included, with why it draws nothing).
+function ixLegendDay() {
+  const x = S.ix.x, hovered = S.hovering && S.hoverIdx >= 0 ? ixDayAt(x, S.hoverIdx) : null;
+  return hovered || x.days.at(-1) || null;
+}
+// Its legend row: its name and the day's basis (or why none); hovering, the line nearest the crosshair's price, its index
+// value and the future's level side by side, in its color.
+function ixLegendRow() {
+  if (!S.ix) return { id: 'lvidx', text: ixTitle(), eye: true };
+  const name = ixTitle(), parts = [[name, '']], d = ixLegendDay();
+  const why = !ixFut() || !IX_PAIRS[ixFut()].charts.includes(String(S.symbol).toUpperCase())
+    ? `for a chart of ${IX_PAIRS[ixFut() || 'ES'].index}` : !S.ix.ans ? (S.ix.err ? `not loaded: ${S.ix.err}` : 'loading…') : '';
+  if (why) parts.push([` · ${why}`, C.dim]);
+  else if (d) {
+    const latest = d === S.ix.x.days.at(-1);
+    const when = latest ? '' : `${new Date(`${d.date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}: `;
+    parts.push([` · ${when}${ixBasisText(d)}`, C.dim]);
+    const set = S.ix.set, p = S.hoverY == null ? NaN : candles.coordinateToPrice(S.hoverY);
+    if (S.hovering && d.basis && Number.isFinite(p) && d.lines.length) {
+      const [ln, es, px] = d.lines.filter(([n]) => set[ixKind(n)].show).reduce((a, b) => (Math.abs(b[2] - p) < Math.abs(a[2] - p) ? b : a), d.lines[0]);
+      parts.push([` · ${ixName(ln, set)} ${px.toFixed(2)} (${S.ix.ans.future} ${es.toFixed(2)})`, set[ixKind(ln)].color]);
+    }
+  }
+  return { id: 'lvidx', text: parts.map((x) => x[0]).join(''), eye: true, parts };
+}
+function ixLegendRows() {   // a free-data chart's legend: its row alone
+  if (!S.ix) return [];
+  return 'lvidx' in S.stHidden ? [{ id: 'lvidx', text: ixTitle(), hidden: true }] : S.st.lvidx ? [ixLegendRow()] : [];
+}
+// The data window: the day's basis, then each line's index value and the future's level, in its color.
+function ixDataCells(i) {
+  if (!S.st.lvidx || !S.ix?.ans) return [];
+  const d = ixDayAt(S.ix.x, i) || (i === S.bars.length - 1 ? S.ix.x.latest : null), set = S.ix.set, fut = S.ix.ans.future;
+  if (!d?.basis) return [];
+  return [['Basis', `${d.basis.value.toFixed(2)}${d.prov ? ' prov.' : ''}`, '', '', true],
+    ...d.lines.filter(([n]) => set[ixKind(n)].show).map(([n, es, px]) => [ixName(n, set), `${px.toFixed(2)} · ${fut} ${es.toFixed(2)}`, '', set[ixKind(n)].color])];
+}
+// Its Studies panel: what it draws, and Settings….
+{
+  const p = document.createElement('div');
+  p.className = 'stp';
+  p.dataset.p = 'lvidx';
+  p.innerHTML = `<p class="hint" id="ix-info"></p>
+  <div class="row"><button type="button" id="ix-set" title="Pair, provisional lines, colors, labels">Settings…</button></div>`;
+  $('#st-panels').append(p);
+}
+function renderIxPanel(it) {
+  const set = ixSet(), fut = ixFut();
+  $('#ix-info').textContent = `${fut ? ixTitle(fut) : 'For an SPX or NDX chart'}: each day's ${fut || 'ES'} levels minus that day's basis, `
+    + `${fut || 'ES'} minus ${fut ? IX_PAIRS[fut].index : 'SPX'} at 08:31 CT (each one's 08:30 one-minute bar's close, not the index's first print, `
+    + `often stale). Before 08:31: ${set.prov ? 'a provisional basis from the session before\'s close, dashed' : 'nothing (provisional lines off)'}.`;
+  $('#ix-set').onclick = () => { if (!S.st.lvidx && !('lvidx' in S.stHidden)) stSet(it, true); openInd('lvidx'); };
+}
+// ---- in the Indicators dialog ('lvidx'): Inputs (pair, provisional lines), Style (each kind's line and label text) and
+// Labels; the chart's own (tabSet().lvidx) --------------------------------------------------------------------------
+const IX_PAIR_NAMES = [['auto', 'By the chart'], ['ES', 'ES on SPX'], ['NQ', 'NQ on NDX']];
+const IX_LABEL_NAMES = [['price', 'Name and price'], ['es', 'Name, price and the future\'s level'], ['none', 'None']];
+function ixSchema() {
+  const line = (name, label, description) => ({ name, group: 'Style', label, type: 'plot', kind: 'line', text: true, description });
+  return [
+    { name: 'pair', group: 'Inputs', label: 'Levels', choices: IX_PAIR_NAMES.map(([, t]) => t),
+      description: 'Whose daily levels, on which index chart. By the chart: ES levels on an SPX chart, NQ levels on an NDX chart.' },
+    { name: 'prov', group: 'Inputs', label: 'Provisional lines before 08:31', type: 'bool',
+      description: "When the day's levels are there before 08:31 CT: the levels converted with the session before's basis (the future at the index's close minus the index's close, the same minute), dashed, until the open's basis is there." },
+    line('pivot', 'Pivot', 'Its line and its label (P).'),
+    line('res', 'Resistance', 'R1, R2...: the label text before each number.'),
+    line('sup', 'Support', 'S1, S2...: the label text before each number.'),
+    { name: 'labels', group: 'Labels', label: 'Labels', choices: IX_LABEL_NAMES.map(([, t]) => t),
+      description: "On the latest day's lines: each name and index price, and the future's level beside it if picked." },
+    { name: 'axis', group: 'Labels', label: 'Prices on the price scale', type: 'bool', description: "The latest day's lines' prices on the price scale." },
+  ];
+}
+function ixDlgValues(s) {
+  const plot = (x) => ({ show: x.show, color: x.color, opacity: x.opacity, width: x.width, dash: x.dash, text: x.text });
+  return { pair: IX_PAIR_NAMES.find(([k]) => k === s.pair)[1], prov: s.prov, pivot: plot(s.pivot), res: plot(s.res), sup: plot(s.sup),
+    labels: IX_LABEL_NAMES.find(([k]) => k === s.labels)[1], axis: s.axis };
+}
+// The chart's settings from the dialog's values: what differs from the defaults (none: the defaults).
+function ixDlgRecord(v) {
+  const s = ixClean({ ...v, pair: IX_PAIR_NAMES.find(([, t]) => t === v.pair)?.[0], labels: IX_LABEL_NAMES.find(([, t]) => t === v.labels)?.[0] });
+  const d = ixClean(null);
+  return Object.fromEntries(Object.entries(s).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k])));
+}
+function ixAdapter() {
+  const values = () => ixDlgValues(ixSet()), defaults = () => ixDlgValues(ixClean(null));
+  return {
+    key: 'lvidx', presetKey: 'lvidx', std: true, title: ixTitle(), version: '', colorFormat: 'hex', defaultsName: 'the defaults',
+    note: `${ixTitle()}: the daily levels the Daily levels study draws on the ${ixFut() || 'ES'} chart, each day minus its basis, `
+      + `the future minus the index at 08:31:00 CT (each one's 08:30 one-minute bar's close; the index's first 08:30 print is often stale: `
+      + `many stocks have not opened yet), fixed for the day. This chart's own (on every device): saved for ${setWhere()} only. Times are Central Time.`,
+    shown: () => !!S.st.lvidx, show: (on) => hideStudy('lvidx', !on),
+    schema: ixSchema, defaults,
+    overrides: () => { const v = values(), d = defaults(); return Object.fromEntries(Object.entries(v).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(d[k]))); },
+    perSymbol: () => ({}), symbolNames: [],
+    async save(d) {
+      const rec = ixDlgRecord({ ...defaults(), ...d });
+      tabSetSave('lvidx', Object.keys(rec).length ? rec : null);
+      ixSettingsChanged();
+    },
+  };
+}
+// Its settings changed (here, or the chart's tab or the layout's page): asked for again for another pair, else drawn.
+function ixSettingsChanged() {
+  ixSync();
+  stRender();
+  indDlg.refresh();
+}
+
+// ---- anchored VWAPs: adding one, anchoring, its settings (Studies ▾ > Anchored VWAP), dragging its ▲ -------------
+let avOpen = '', avTab = 'in';   // the one whose settings show, and which of them: Inputs or Style
+// A change to the chart's anchored VWAPs: saved with its studies, drawn, and the menu and legend again; an anchor
+// before the bars loaded loads them back to it.
+function avChanged() {
+  // a box still focused is let go of first: its change, if it has one still to send, comes now, not as the menu drawn
+  // again below takes it out (Chrome's error: a node moved while it blurs)
+  const f = document.activeElement;
+  if (f && f !== document.body && $('#st-menu').contains(f)) f.blur();
+  avSave();
+  drawAvwap();
+  applyStudyVisibility();
+  stRender();
+  legend(S.lastBar);
+  avBack();
+}
+function avTap(id) {   // the next bar tapped (clicked) anchors a new one, or moves this one (id)
+  const why = stBlocked(stItem('avwap'));
+  if (why) { toast(why); return; }
+  openSt(false); setPlacing(false); setAnchoring({ id });
+  toast(id ? 'Tap the bar to move the anchor to (Esc cancels)' : 'Tap the bar to anchor the VWAP at (Esc cancels)');
+}
+// A new one anchored at t, or one moved there (id): saved and drawn, its settings the ones that open.
+function avAnchor(id, t) {
+  if (!Number.isFinite(t)) return;
+  let a = id ? S.av.find((x) => x.id === id) : null;
+  if (id && !a) return;
+  if (a) a.t = t;
+  else {
+    if (avShown().length >= AV_MAX) { toast(`Up to ${AV_MAX} anchored VWAPs on a chart for one symbol`); return; }
+    S.av.push(a = avNew(t));
+  }
+  avOpen = a.id;
+  avChanged();
+  toast(`${avName(a)} CT ${id ? 'moved' : 'added'}`);
+}
+function avRemove(id) {
+  S.av = S.av.filter((a) => a.id !== id);
+  if (avOpen === id) avOpen = '';
+  avChanged();
+}
+// Quick anchors, on the chart's bars and CME's clock (CT): this session's 17:00 open (a Monday's on Sunday), the latest
+// regular-hours open, the prior session's high or low bar, the first session of the week, month, quarter or year
+// (its 17:00 open the evening before; a day CME is closed doesn't count), the highest high or lowest low in view.
+const AV_QUICK = [['session', "This session's open (17:00 CT)"], ['rth', 'RTH open'], ['pdh', "Prior session's high bar"],
+  ['pdl', "Prior session's low bar"], ['week', 'Start of the week'], ['month', 'Start of the month'], ['quarter', 'Start of the quarter'],
+  ['year', 'Start of the year'], ['hi', 'Highest high in view'], ['lo', 'Lowest low in view']];
+// The moment one anchors at (epoch ms), or null: not on these bars (no prior session loaded, no bars in view).
+function avQuick(kind) {
+  const bars = S.bars, n = bars.length;
+  if (!n) return null;
+  const last = bars[n - 1], day = sessionDay(last.t);
+  const shift = (d, k) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
+  const open = (d) => ctInputToMs(`${shift(d, -1)}T17:00`);   // a trade date's session opens at 17:00 CT the day before
+  if (kind === 'session') return open(day);
+  if (kind === 'rth') {
+    const r = inst().rth;
+    if (!r) return null;
+    for (let i = n - 1; i >= 0 && bars[i].t > last.t - 8 * 86_400_000; i--) {   // the latest bar in regular hours: its day's open
+      const d = sessionDay(bars[i].t), o = ctInputToMs(`${d}T${r[0]}`);
+      if (bars[i].t >= o && bars[i].t < ctInputToMs(`${d}T${r[1]}`)) return o;
+    }
+    return ctInputToMs(`${day}T${r[0]}`);   // day bars: the open inside the last one
+  }
+  if (kind === 'pdh' || kind === 'pdl') {
+    let i = n - 1;
+    while (i >= 0 && sessionDay(bars[i].t) === day) i--;   // back past this session
+    if (i < 0) return null;
+    const prev = sessionDay(bars[i].t), hi = kind === 'pdh';
+    let best = i;
+    for (let j = i; j >= 0 && sessionDay(bars[j].t) === prev; j--) if (hi ? bars[j].h >= bars[best].h : bars[j].l <= bars[best].l) best = j;   // the first of equal ones
+    return bars[best].t;
+  }
+  if (kind === 'hi' || kind === 'lo') {
+    const r = chart.timeScale().getVisibleLogicalRange(), a = Math.max(0, Math.ceil(r?.from ?? 0)), b = Math.min(n - 1, Math.floor(r?.to ?? n - 1));
+    if (a > b) return null;
+    let best = a;
+    for (let j = a; j <= b; j++) if (kind === 'hi' ? bars[j].h > bars[best].h : bars[j].l < bars[best].l) best = j;
+    return bars[best].t;
+  }
+  const [y, m] = day.split('-').map(Number), wd = new Date(`${day}T12:00:00Z`).getUTCDay(), mm = (k) => String(k).padStart(2, '0');
+  const start = { week: shift(day, -((wd + 6) % 7)), month: `${y}-${mm(m)}-01`, quarter: `${y}-${mm(m - (m - 1) % 3)}-01`, year: `${y}-01-01` }[kind];
+  if (!start) return null;
+  let d = start;
+  for (let k = 0; k < 10 && (!(new Date(`${d}T12:00:00Z`).getUTCDay() % 6) || S.holidays?.[d]?.closed); k++) d = shift(d, 1);   // its first trade date
+  return open(d);
+}
+function avQuickSelect(label, pick) {   // a list of the quick anchors: the one picked goes to pick(its time)
+  const sel = document.createElement('select');
+  sel.append(new Option(label, ''), ...AV_QUICK.map(([v, name]) => new Option(name, v)));
+  sel.setAttribute('aria-label', label);
+  sel.onchange = () => {
+    const k = sel.value, t = k ? avQuick(k) : null;
+    sel.value = '';
+    if (k && t == null) toast(k === 'pdh' || k === 'pdl' ? 'The prior session is not on the bars loaded: scroll back, or pick a longer timeframe' : 'No bars for that here');
+    else if (t != null) pick(t);
+  };
+  return sel;
+}
+// Studies ▾ > Anchored VWAP: add one (tap a bar, a quick anchor, or a date and time typed in CT), then each one on the
+// chart for this symbol: its name (click for its settings), eye and remove; open, TradingView's Inputs and Style.
+function renderAvPanel() {
+  const box = $('#av-list');
+  if (!box) return;
+  const why = stBlocked(stItem('avwap'));
+  $('#av-tap').disabled = $('#av-add').disabled = !!why;
+  if ($('#av-quick').options.length < 2) $('#av-quick').replaceWith(Object.assign(avQuickSelect('+ Quick anchor…', (t) => avAnchor(null, t)), { id: 'av-quick' }));
+  $('#av-quick').disabled = !!why;
+  if (!$('#av-at').value && S.lastBar) $('#av-at').value = msToCtInput(S.lastBar.t);
+  box.replaceChildren(...avShown().map(avCard));
+  renderAvInfo();
+}
+// (index.html's panel held the one anchor's Set anchor and Clear: its rows now)
+document.querySelector('#st-panels .stp[data-p="avwap"]').innerHTML = `
+  <div class="row"><button type="button" id="av-tap" title="Then tap (click) the bar to anchor it at">+ Tap a bar</button><select id="av-quick" aria-label="Add one at a quick anchor"></select></div>
+  <div class="row"><input type="datetime-local" id="av-at" aria-label="Anchor date and time, Central Time"><small>CT</small><button type="button" id="av-add">+ Add</button></div>
+  <div id="av-list"></div>
+  <p id="av-info" class="hint"></p>`;
+$('#av-tap').onclick = () => avTap(null);
+$('#av-add').onclick = () => {
+  const t = ctInputToMs($('#av-at').value);
+  if (t == null) { toast('Type a date and time (Central Time)'); return; }
+  avAnchor(null, t);
+};
+function avNote(a) {   // what is off about where it starts
+  const x = S.avx[a.id];
+  if (!S.bars.length || a.hidden) return '';
+  if (!x || x.i0 < 0) return 'No bar at or after its anchor yet: it starts when one comes.';
+  if (a.t < S.bars[0].t) return 'Its anchor is before the bars this chart could load: it starts at the first bar.';
+  return '';
+}
+function renderAvInfo() {
+  const info = $('#av-info');
+  if (!info) return;
+  const why = stBlocked(stItem('avwap')), n = avShown().length;
+  info.textContent = why || (n ? `Drag a ▲ under its anchor bar to move it. This chart's own, for ${S.symbol}.`
+    : 'Tap a bar, pick a quick anchor, or type a date and time (Central Time).');
+  document.querySelectorAll('#av-list .av-card').forEach((c) => {
+    const a = S.av.find((x) => x.id === c.dataset.id), note = c.querySelector('.av-note');
+    if (a && note) note.textContent = avNote(a);
+  });
+}
+const avEl = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+function avCard(a) {
+  const open = avOpen === a.id, card = avEl('div', { className: `av-card${open ? ' open' : ''}${a.hidden ? ' off' : ''}` });
+  card.dataset.id = a.id;
+  const sw = avEl('span', { className: 'av-sw' });
+  sw.style.background = a.plots.v.color;
+  const nm = avEl('button', { type: 'button', className: 'av-nm', title: open ? 'Fold its settings' : 'Its settings' }, avName(a), avEl('span', { className: 'st-chev', textContent: open ? ' ▾' : ' ›' }));
+  nm.setAttribute('aria-expanded', String(open));
+  nm.onclick = () => { avOpen = open ? '' : a.id; renderAvPanel(); };
+  const eye = avEl('button', { type: 'button', className: 'lg-b', title: a.hidden ? 'Show' : 'Hide (stays on the list)', innerHTML: eyeSvg(a.hidden) });
+  eye.setAttribute('aria-label', `${a.hidden ? 'Show' : 'Hide'} ${avName(a)}`);
+  eye.onclick = () => { a.hidden = !a.hidden; avChanged(); };
+  const del = avEl('button', { type: 'button', className: 'lg-b', textContent: '✕', title: 'Remove' });
+  del.setAttribute('aria-label', `Remove ${avName(a)}`);
+  del.onclick = () => avRemove(a.id);
+  card.append(avEl('div', { className: 'row av-head' }, sw, nm, avEl('span', { className: 'grow' }), eye, del));
+  if (!open) return card;
+  const tabs = avEl('div', { className: 'row seg av-tabs' });
+  for (const [t, label] of [['in', 'Inputs'], ['style', 'Style']]) {
+    const b = avEl('button', { type: 'button', textContent: label, className: avTab === t ? 'on' : '' });
+    b.onclick = () => { avTab = t; renderAvPanel(); };
+    tabs.append(b);
+  }
+  card.append(tabs, ...(avTab === 'in' ? avInputs(a) : avStyleRows(a)), avEl('p', { className: 'hint av-note', textContent: avNote(a) }));
+  return card;
+}
+const avRow = (label, ...kids) => avEl('div', { className: 'row' }, avEl('span', { className: 'dim', textContent: label }), ...kids);
+function avSelect(label, choices, value, set) {
+  const sel = avEl('select', {}, ...choices.map(([v, name]) => new Option(name, v)));
+  sel.value = value;
+  sel.setAttribute('aria-label', label);
+  sel.onchange = () => { set(sel.value); avChanged(); };
+  return sel;
+}
+function avCheck(label, on, set) {
+  const box = avEl('input', { type: 'checkbox', checked: on });
+  box.onchange = () => { set(box.checked); avChanged(); };
+  return avEl('label', { className: 'chk' }, box, ` ${label}`);
+}
+function avNumber(label, value, lo, hi, step, set) {   // whole steps of `step`; out of range: as it was, and why
+  const inp = avEl('input', { type: 'number', min: lo, max: hi, step, value, title: label });
+  inp.setAttribute('aria-label', label);
+  inp.onchange = () => {
+    const v = Number(inp.value);
+    if (inp.value === '' || !(v >= lo && v <= hi)) { inp.value = value; toast(`${label}: ${lo} to ${hi}`); return; }
+    set(v);
+    avChanged();
+  };
+  return inp;
+}
+// Inputs: the anchor (typed in CT, tapped, or a quick one), the source, the bands' kind and each band's multiplier.
+function avInputs(a) {
+  const at = avEl('input', { type: 'datetime-local', value: msToCtInput(a.t) });
+  at.setAttribute('aria-label', 'Anchor date and time, Central Time');
+  at.onchange = () => { const t = ctInputToMs(at.value); if (t == null) at.value = msToCtInput(a.t); else avAnchor(a.id, t); };
+  const tap = avEl('button', { type: 'button', textContent: 'Tap a bar', title: 'Then tap the bar to move the anchor to' });
+  tap.onclick = () => avTap(a.id);
+  const unit = a.mode === 'pct' ? '%' : 'σ';
+  return [
+    avRow('Anchor, CT', at),
+    avEl('div', { className: 'row av-move' }, tap, avQuickSelect('Move to…', (t) => avAnchor(a.id, t))),
+    avRow('Source', avSelect('Source', Object.entries(AV_SRC_NAMES), a.src, (v) => { a.src = v; })),
+    avRow('Bands', avSelect('Bands calculation', [['sd', 'Standard deviation'], ['pct', 'Percentage']], a.mode, (v) => { a.mode = v; })),
+    ...a.bands.map((b, j) => avEl('div', { className: 'row av-band' }, avCheck(`Band ${j + 1}`, b.on, (v) => { b.on = v; }),
+      avEl('small', { textContent: '×' }), avNumber(`Band ${j + 1} multiplier`, b.m, 0, 100, 0.5, (v) => { b.m = v; }), avEl('small', { textContent: unit }))),
+  ];
+}
+// Style: each line (on, color, opacity, width, solid / dashed / dotted), each band pair's fill (on, color, opacity), the
+// prices on the axis, the name on the line. A new color for the VWAP goes to the bands and fills that had its color.
+function avStyleRows(a) {
+  const color = (label, p, follow) => {
+    const inp = avEl('input', { type: 'color', value: p.color, title: `${label} color` });
+    inp.setAttribute('aria-label', `${label} color`);
+    inp.onchange = () => {
+      const was = p.color;
+      p.color = inp.value;
+      if (follow) for (const q of [...Object.values(a.plots), ...a.fills]) if (q.color === was) q.color = inp.value;
+      avChanged();
+    };
+    return inp;
+  };
+  const op = (label, p) => avNumber(`${label} opacity %`, p.op, 0, 100, 5, (v) => { p.op = v; });
+  const short = (name) => name.replace(/^(Upper|Lower) band/, '$1');   // "Upper 1"
+  const lines = AV_PLOTS.flatMap(([k, name, band]) => {
+    const p = a.plots[k], row = [avCheck(short(name), p.on, (v) => { p.on = v; }), color(name, p, k === 'v'), op(name, p),
+      avSelect(`${name} width`, [1, 2, 3, 4].map((w) => [String(w), `${w} px`]), String(p.width), (v) => { p.width = Number(v); }),
+      avSelect(`${name} style`, [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']], p.style, (v) => { p.style = v; })];
+    if (band && !a.bands[band - 1].on) row.forEach((e) => { e.classList.add('av-dim'); e.title = `Band ${band} is off (Inputs)`; });   // drawn once it is on
+    return row;
+  });
+  const fills = a.fills.flatMap((f, j) => [avCheck(`Fill ${j + 1}`, f.on, (v) => { f.on = v; }), color(`Fill ${j + 1}`, f, false), op(`Fill ${j + 1}`, f),
+    avEl('span'), avEl('span')]);
+  const head = ['', '', 'Opacity', 'Width', 'Style'].map((t) => avEl('small', { textContent: t }));
+  return [avEl('div', { className: 'av-grid' }, ...head, ...lines, ...fills),
+    avCheck('Prices on the price scale', a.axis, (v) => { a.axis = v; }), avCheck('Name on the line', a.label, (v) => { a.label = v; })];
+}
+// Dragging a ▲ (mouse or finger) moves its anchor bar by bar, the lines with it; let go, it stays there. Ahead of the
+// drawings (one under it waits), and the chart doesn't scroll meanwhile.
+let avDragging = null, avDragFrame = 0;   // { a, t: where it was, x0, moved, lock: the chart's scroll and scale settings }
+function avHit(x, y, tol) {
+  for (const a of avShown().slice().reverse()) {
+    if (a.hidden || !(S.avx[a.id]?.i0 >= 0)) continue;
+    const m = avPrim.markerAt(avState(a));
+    if (m && Math.abs(x - m.x) <= tol + 5 && y >= m.y - tol && y <= m.y + 9 + tol) return a;
+  }
+  return null;
+}
+const avLocal = (e) => { const r = $('#chart').getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top - ppTop() }; };   // (in the price pane)
+const avInPane = ({ x, y }) => x >= 0 && y >= 0 && x <= ppSize().width && y <= ppSize().height;
+$('#chart-wrap').addEventListener('pointerdown', (e) => {
+  if (e.button > 0 || S.anchoring || S.placing || S.replayPick || drawings.state.tool !== 'select' || !avShown().length) return;
+  const p = avLocal(e), a = avInPane(p) && avHit(p.x, p.y, e.pointerType === 'mouse' ? 2 : 10);
+  if (!a) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const o = chart.options();
+  avDragging = { a, t: a.t, x0: p.x, moved: false, lock: structuredClone({ handleScroll: o.handleScroll, handleScale: o.handleScale }) };
+  chart.applyOptions({ handleScroll: false, handleScale: false });
+}, true);
+window.addEventListener('pointermove', (e) => {
+  const d = avDragging;
+  if (!d) return;
+  const { x } = avLocal(e);
+  if (!d.moved && Math.abs(x - d.x0) < 3) return;
+  d.moved = true;
+  const l = chart.timeScale().coordinateToLogical(x), i = l == null ? -1 : Math.max(0, Math.min(S.bars.length - 1, Math.round(l)));
+  if (i < 0 || S.bars[i].t === d.a.t) return;
+  d.a.t = S.bars[i].t;
+  avDragFrame ||= requestAnimationFrame(() => {   // a frame at a time
+    avDragFrame = 0;
+    if (avDragging?.a !== d.a) return;
+    const i0 = anchoredStart(S.bars, d.a.t, avwapPeriod());
+    if (i0 >= 0) avFull(d.a, avOf(d.a), i0);
+    avPrim.update();
+  });
+}, true);
+function avLetGo(keep) {
+  const d = avDragging;
+  if (!d) return;
+  avDragging = null;
+  chart.applyOptions(d.lock);
+  if (!keep) d.a.t = d.t;   // the system took the touch: where it was
+  if (keep && d.moved && d.a.t !== d.t) { avOpen = d.a.id; avChanged(); toast(`${avName(d.a)} CT moved`); } else drawAvwap();
+}
+window.addEventListener('pointerup', () => avLetGo(true), true);
+window.addEventListener('pointercancel', () => avLetGo(false), true);
+$('#chart').addEventListener('pointermove', (e) => {   // after the drawings' own pointer (theirs is on the page, first)
+  if (e.pointerType !== 'mouse' || (!avDragging && !avShown().length)) return;
+  const p = avLocal(e), over = avDragging ? 'grabbing' : avInPane(p) && drawings.state.tool === 'select' && avHit(p.x, p.y, 2) ? 'grab' : null;
+  if (over) $('#chart').style.cursor = over;
+});
 $('#st-btn').onclick = (e) => { e.stopPropagation(); openSt($('#st-menu').hidden); };
 $('#st-menu').onclick = (e) => e.stopPropagation();
-$('#av-set').onclick = () => { openSt(false); setPlacing(false); setAnchoring(true); toast('Tap the bar to anchor VWAP at'); };
-$('#av-clear').onclick = () => { local.set(anchorKey(), ''); drawAvwap(); applyStudyVisibility(); };
 renderStudiesMenu();
 indsBuild();
 applyStudyVisibility();
@@ -4744,8 +8161,12 @@ const fail = (e) => toast(e.message);
 // Alerts work as on TradingView: a Create alert dialog (the button, Alt+A, the chart's right-click menu or the +
 // by the price axis), "Add alert" for a one-click crossing alert, alert lines dragged to a new price, and a list
 // that shows each alert's state.
-const OPS = { cross: 'Crossing', above: 'Crossing up', below: 'Crossing down', gt: 'Greater than', lt: 'Less than', enter: 'Entering channel', exit: 'Exiting channel' };
-const CHANNEL = new Set(['enter', 'exit']);
+const OPS = { cross: 'Crossing', above: 'Crossing up', below: 'Crossing down', gt: 'Greater than', lt: 'Less than', enter: 'Entering channel', exit: 'Exiting channel',
+  inside: 'Inside channel', outside: 'Outside channel' };
+const CHANNEL = new Set(['enter', 'exit']);   // a price alert's channel (its price and price2)
+// An indicator alert's channel (ind_alerts.CHANNELS): a series (the price or a line) against an upper bound b and a lower
+// bound c, each a line of the indicator or a value. Inside and Outside are an indicator alert's only.
+const IND_CHANNEL = new Set(['enter', 'exit', 'inside', 'outside']);
 // A stock's, a series' or a formula's alert (no instrument): its chart's tick and decimals while it is this chart,
 // else six significant digits, as the server writes them (free_alerts.free_fmt)
 const freeOwn = (sym) => !S.instruments[sym] && sym === S.symbol && S.ext?.decimals != null;
@@ -4762,15 +8183,20 @@ const num = (v) => parse32(v);   // 110'165 (32nds) as well as 7450.25
 
 function quickAlert(price) {   // "Add alert": price crossing this level, once (a stock's or a formula's on its quotes)
   const p = snap(price);
-  return api('POST', '/api/alerts', { symbol: S.symbol, kind: 'price', price: p, direction: 'cross' })
+  return api('POST', '/api/alerts', { symbol: S.symbol, kind: 'price', price: p, direction: 'cross', ibkr: chartOwnIbkr() })
     .then(() => toast(`Alert: ${S.symbol} crossing ${px(p)}`)).catch(fail);
 }
 
-// Study alerts: price touching a VWAP (or its sigma band) or a session profile's POC, VAH or VAL.
+// Study alerts: price touching a VWAP (or one of its bands) or a session profile's POC, VAH or VAL. The VWAPs by anchor
+// period: the study the server knows each by (study_alerts.VWAPS), and its name in the alert list.
+const VW_STUDY = { session: 'vwap', rth: 'rth_vwap', week: 'vwap_week', month: 'vwap_month', quarter: 'vwap_quarter', year: 'vwap_year' };
+const VW_STUDY_NAMES = { vwap: 'session VWAP', rth_vwap: 'RTH VWAP', vwap_week: 'weekly VWAP', vwap_month: 'monthly VWAP',
+  vwap_quarter: 'quarterly VWAP', vwap_year: 'yearly VWAP' };
+const vwStudy = (key) => VW_STUDY[vwOf(key).anchor];
+const vwBandText = (band, mode) => `${band > 0 ? '+' : '−'}${Math.abs(band)}${mode === 'pct' ? '%' : 'σ'}`;
 function studyName(p) {
-  if (p.study === 'vwap' || p.study === 'rth_vwap') {
-    return `${p.study === 'vwap' ? 'session VWAP' : 'RTH VWAP'}${p.band ? ` ${p.band > 0 ? '+' : '−'}${Math.abs(p.band)}σ` : ''}`;
-  }
+  if (p.study === 'orng') return orAlertName(p);
+  if (p.study in VW_STUDY_NAMES) return `${VW_STUDY_NAMES[p.study]}${p.band ? ` ${vwBandText(p.band, p.mode)}` : ''}`;
   return `${p.which === 'previous' ? 'previous' : 'developing'} ${(p.profile || 'eth').toUpperCase()} ${p.study.toUpperCase()}`;
 }
 
@@ -4797,9 +8223,20 @@ function indLineName(d) {
   if (d.ind === 'price') return 'price';
   const x = indLineNew(d), def = IND_DEFS[x.ind];
   if (!def) return d.ind;
-  const label = def.lines.find(([k]) => k === x.line)?.[1] || x.line, args = def.params.map(([k]) => x[k]).join(',');
+  // a source and moving average types not the indicator's own after its settings: "Keltner(20,2,close,EMA,ATR) Upper"
+  const label = def.lines.find(([k]) => k === x.line)?.[1] || x.line, args = [...def.params.map(([k]) => x[k]), ...indCalcWords({ ...x, type: x.ind })].join(',');
   return `${def.name}${args ? `(${args})` : ''}${label === def.name ? '' : ` ${label}`}`;
 }
+// A channel's bounds as the list writes them (ind_alerts.channel_name), lower to upper: "Bollinger(14,2) Lower to Upper"
+// (two lines of one copy: its name once), "30 to 70", "7000 to Bollinger(14,2) Upper".
+function indChanName(p) {
+  const run = (d) => ('line' in d ? JSON.stringify({ ...d, line: null }) : null);
+  const label = (d) => IND_DEFS[d.ind]?.lines.find(([k]) => k === d.line)?.[1] || d.line;
+  return `${indLineName(p.c)} to ${run(p.b) && run(p.b) === run(p.c) ? label(p.b) : indLineName(p.b)}`;
+}
+// The indicator an alert's series are of, as {ind, line, settings}: its watched line's, or, a channel on the price, its
+// bounds'.
+const indRun = (p) => indLineNew(p.a.ind !== 'price' ? p.a : [p.b, p.c].find((x) => x?.ind && x.ind !== 'price') || p.a);
 // A series as saved before there were more indicators ({ind: ema|rsi_avg|macd_diff..., len...}) as {ind, line, settings}.
 function indLineNew(d) {
   if (!d || 'line' in d || 'value' in d || d.ind === 'price') return d;
@@ -4807,31 +8244,37 @@ function indLineNew(d) {
   if (d.ind.startsWith('rsi')) return { ind: 'rsi', line: d.ind === 'rsi' ? 'rsi' : 'avg', len: d.len, smooth: d.smooth ?? 3 };
   return { ind: 'macd', line: { macd: 'macd', macd_avg: 'avg', macd_diff: 'diff' }[d.ind], fast: d.fast ?? 12, slow: d.slow ?? 26, smooth: d.smooth ?? 9 };
 }
+// Order flow alerts (flowalerts.js): whether they loaded, and a call to them whose trouble is only theirs.
+const flowOn = () => typeof FLOW !== 'undefined' && FLOW.ready === true;
+const flowSafe = (fn, or) => { try { return fn(); } catch (e) { console.error('flowalerts.js', e); return or; } };
 function describe(a) {
   const p = a.params, f = (v) => fmtSym(a.symbol, v), tol = p.tolerance_ticks ? ` ±${p.tolerance_ticks}t` : '';
   let what;
-  if (a.kind === 'ind') what = `${indLineName(p.a)} ${OPS[p.direction] || p.direction} ${indLineName(p.b)} on ${p.spec}${p.rth ? ' RTH' : ''}${p.on === 'close' ? ' bar close' : ''}`;
+  if (a.kind === 'ind') what = `${indLineName(p.a)} ${OPS[p.direction] || p.direction} ${p.c ? indChanName(p) : indLineName(p.b)} on ${p.spec}${p.rth ? ' RTH' : ''}${p.on === 'close' ? ' bar close' : ''}`;
   else if (a.kind === 'price') what = CHANNEL.has(p.direction) ? `${OPS[p.direction]} ${f(p.price)} – ${f(p.price2)}` : `${OPS[p.direction] || p.direction} ${f(p.price)}`;
   else if (a.kind === 'study') what = `touches ${studyName(p)}${tol}`;
   else if (a.kind === 'ifthen') what = `If/Then plan: ${ifRowsText(a.symbol, p.rows)}${tol}`;
+  else if (a.kind === 'lvidx') what = `touches ${p.future} levels on ${IX_PAIRS[p.future]?.index || a.symbol}${p.prov === false ? ' from 08:31 CT' : ''}${tol}`;
+  else if (a.kind === 'flow') what = flowSafe(() => flowText(a), 'order flow alert');
   else if (a.kind === 'line') {
     const kind = { hline: 'line', hray: 'ray', trend: 'trend line' }[p.type] || 'line';
     const now = drawingLinePrice(p, Date.now(), S.holidays, S.instruments[a.symbol]?.calendar || 'equity');   // the server's level
     what = `${OPS[p.direction] || p.direction} drawn ${kind}${now != null ? ` (now ${f(now)})` : ''}`;
   } else what = `touches ${p.levels === 'all' ? 'Daily levels' : p.levels.join(', ')}${tol}`;
-  const rearm = a.repeat && REARMS.has(a.kind) ? `re-arms ${ticksText(p.rearm_ticks ?? 8)} away` : '';
-  const details = [trigText(a), rearm, p.expires ? `until ${ax.full.format(p.expires)} ${zs(p.expires)}` : 'open-ended', a.note].filter(Boolean);
+  const rearm = a.repeat && (REARMS.has(a.kind) || (a.kind === 'flow' && p.type === 'zone' && p.extend !== 'touch')) ? `re-arms ${ticksText(p.rearm_ticks ?? 8)} away` : '';
+  const details = [trigText(a), rearm, p.expires ? `until ${ax.full.format(p.expires)} ${zs(p.expires)}` : 'open-ended', a.note,
+    p.ibkr ? 'app notifications and private Discord only (set on Interactive Brokers data)' : ''].filter(Boolean);
   return [`${a.symbol} ${what}`, details.join(' · ')];
 }
 // How often an alert fires (Alert.repeat, params.every_min), as the Alerts tab writes it: Only once, Every time (Once a
 // bar for an indicator), Once every 5 min.
-const REARMS = new Set(['level', 'study', 'ifthen']);   // the kinds that re-arm by distance (params.rearm_ticks)
+const REARMS = new Set(['level', 'study', 'ifthen', 'lvidx']);   // the kinds that re-arm by distance (params.rearm_ticks)
 const ticksText = (n) => `${n} tick${n === 1 ? '' : 's'}`;
 const everyText = (n) => (n === 1 ? 'Once a minute' : n === 60 ? 'Once an hour' : n === 1440 ? 'Once a day' : `Once every ${n} min`);
 function trigText(a) {
   const n = a.repeat ? a.params.every_min : 0;
   if (!a.repeat) return 'Only once';
-  if (a.kind === 'ind') return n ? `Once a bar, at most ${everyText(n).toLowerCase()}` : 'Once a bar';
+  if (a.kind === 'ind' || (a.kind === 'flow' && !['big', 'zone'].includes(a.params.type))) return n ? `Once a bar, at most ${everyText(n).toLowerCase()}` : 'Once a bar';
   return n ? everyText(n) : 'Every time';
 }
 function alertState(a) {
@@ -4853,6 +8296,7 @@ function renderAlerts() {
     b.textContent = cond;
     sm.textContent = details;
     what.append(b, sm);
+    if (a.kind === 'flow') what.append(...flowSafe(() => flowNow(a), []));   // what it is doing now
     const st = document.createElement('span');
     st.className = `state ${cls}`;
     st.textContent = state;
@@ -4895,7 +8339,8 @@ const dlg = { edit: null, sym: null, repeat: false, every: 0 };
 const EVERY_PRESETS = [1, 5, 15, 30, 60];   // the Trigger list's; any other N (1 to 1440) is its "Once every … min"
 const perText = (n) => (n === 1 ? 'once a minute' : n === 60 ? 'once an hour' : n === 1440 ? 'once a day' : `once every ${n} minutes`);
 function setTrig(repeat, every = dlg.every, custom = false) {   // custom: "Once every … min" picked (its box shown)
-  const src = $('#al-src').value, price = src === 'price', rearms = !price && !src.startsWith('i:');
+  const src = $('#al-src').value, price = src === 'price';
+  const rearms = !price && !src.startsWith('i:') && (!src.startsWith('f:') || (src === 'f:zone' && $('#al-fextend')?.value !== 'touch'));
   dlg.repeat = repeat;
   dlg.every = !repeat ? 0 : Number.isNaN(every) ? NaN : every || 0;
   if (price && dlg.every === 1 && !custom) dlg.every = 0;   // a price alert's Every time: the same thing (trigList)
@@ -4910,10 +8355,11 @@ function setTrig(repeat, every = dlg.every, custom = false) {   // custom: "Once
     : Number.isNaN(n) ? 'Type the minutes it waits between alerts: a whole number from 1 to 1440.'
       : rearms && Number.isNaN(r) ? 'Type how far price must move away before it can fire again: a whole number of ticks from 1 to 2000.'
         : price ? `Fires each time the condition is met, at most ${wait || 'once a minute'}.`
+          : src.startsWith('f:') ? flowSafe(() => flowTrigHint(src.slice(2), repeat, wait, away), '')
           : src.startsWith('i:') ? `Fires each bar the condition is met: on its close, or on the first trade that meets it (Intrabar)${wait ? `; at most ${wait}` : ''}.`
             : src === 'ifthen' ? (wait ? `Each row fires when price touches its line or comes into its zone, then waits: at most ${wait}, and not before price has been ${away}. The other rows fire meanwhile.`
               : `Fires each time price touches a line or comes into a zone, again once it has been ${away}.`)
-              : src === 'level' && wait ? `Each level fires on a touch, then waits: at most ${wait}, and not before price has moved ${away}. The other levels fire meanwhile.`
+              : (src === 'level' || src === 'lvidx') && wait ? `Each level fires on a touch, then waits: at most ${wait}, and not before price has moved ${away}. The other levels fire meanwhile.`
                 : wait ? `Fires on a touch, then at most ${wait}, and not before price has moved ${away}.`
                   : `Fires on each touch, again after price has moved ${away}.`;
 }
@@ -4935,20 +8381,30 @@ function dlgTicks(id, lo, hi, empty) {
   return v === '' ? empty : Number.isInteger(n) && n >= lo && n <= hi ? n : NaN;
 }
 function syncDlg() {
-  const src = $('#al-src').value, ind = src.startsWith('i:'), price = src === 'price', chan = price && CHANNEL.has($('#al-op').value);
+  const src = $('#al-src').value, ind = src.startsWith('i:'), price = src === 'price';
+  // Inside and Outside channel are an indicator alert's only: hidden and disabled for a price alert (iOS lists a hidden
+  // option)
+  const indOnly = (v) => IND_CHANNEL.has(v) && !CHANNEL.has(v);
+  [...$('#al-op').options].forEach((o) => { o.hidden = o.disabled = price && indOnly(o.value); });
+  if (price && indOnly($('#al-op').value)) $('#al-op').value = 'cross';
+  const chan = price && CHANNEL.has($('#al-op').value), ichan = ind && IND_CHANNEL.has($('#al-op').value);
   $('#al-op-row').hidden = !price && !ind;
   $('#al-v1-row').hidden = !price;
-  [...$('#al-op').options].forEach((o) => { o.hidden = ind && CHANNEL.has(o.value); });
-  if (ind && CHANNEL.has($('#al-op').value)) $('#al-op').value = 'cross';
-  $('#al-i-row').hidden = $('#al-vs-row').hidden = $('#al-on-row').hidden = !ind;
-  if (ind) indDlgSync();
+  $('#al-i-row').hidden = $('#al-on-row').hidden = !ind;
+  $('#al-vs-row').hidden = !ind || ichan;   // a channel has its two bounds instead
+  $('#al-cu-row').hidden = $('#al-cl-row').hidden = $('#al-chan-hint').hidden = !ichan;
+  if (ind) indDlgSync(); else $('#al-inote').hidden = true;
+  if (typeof flowOn === 'function' && flowOn()) flowSafe(() => flowDlgSync(src));
   $('#al-v2-row').hidden = !chan;
   $('#al-v1-label').textContent = chan ? 'Upper bound' : 'Value';
   $('#al-band-row').hidden = !src.includes('vwap');
+  $('#al-or-row').hidden = src !== 'orng';
   $('#al-prof-row').hidden = !['poc', 'vah', 'val'].includes(src);
-  $('#al-tol-row').hidden = price || ind;
+  $('#al-tol-row').hidden = price || ind || src.startsWith('f:');
   $('#al-if-row').hidden = src !== 'ifthen';
-  $('#al-tol-unit').textContent = src === 'ifthen' ? 'ticks of a line' : 'ticks';   // a zone fires on coming into it
+  $('#al-ix-row').hidden = src !== 'lvidx';
+  // a zone fires on coming into it; an index's converted lines count the future's ticks (a quarter point)
+  $('#al-tol-unit').textContent = src === 'ifthen' ? 'ticks of a line' : src === 'lvidx' ? `${dlg.ixFut} ticks (0.25 points each)` : 'ticks';
   if (chan && !$('#al-v2').value) {   // a channel starts 20 ticks tall, under the value
     const v = num($('#al-v1').value);
     // no tick (a stock, series or formula not on this chart): 20 steps of the value's 4th significant digit
@@ -4957,24 +8413,33 @@ function syncDlg() {
   }
   setTrig(dlg.repeat);
 }
-function openAlertDialog({ price, alert, sym, src } = {}) {   // sym: another symbol's (the watchlist's), the chart kept
-  closeCtx();   // src: the condition a new one starts on (the Plan tab's If/Then: 'ifthen')
+function openAlertDialog({ price, alert, sym, src, ind, vw, or } = {}) {   // sym: another symbol's (the watchlist's), the chart kept
+  closeCtx();
+  if (alert?.kind === 'flow' && !flowOn()) { toast('Order flow alerts did not load: reload the page'); return; }
+  // src: the condition a new one starts on (the Plan tab's If/Then: 'ifthen'; an indicator's: 'i:rsi', ind its copy;
+  // a VWAP's: 'vwap_week', vw its key on the chart; an opening range's: 'orng', or its key)
   const a = alert || null, p = a?.params || {}, chan = a?.kind === 'price' && CHANNEL.has(p.direction);
   dlg.edit = a;
   dlg.sym = a?.symbol || sym || S.symbol;
-  // a stock, a series or a formula: price alerts only, on its quotes (the others need a live future's trades)
-  const free = !S.instruments[dlg.sym];
-  for (const o of $('#al-src').querySelectorAll('option, optgroup')) if (o.value !== 'price') o.hidden = o.disabled = free;
+  // a stock, a series or a formula: price alerts only, on its quotes (the others need a live future's trades); an
+  // index with a future's levels (SPX, NDX): its ES levels on SPX lines too (ixDlgSync), on a future none of those
+  const free = !S.instruments[dlg.sym], ix = free && ixDlgSync(a);
+  for (const o of $('#al-src').querySelectorAll('option, optgroup')) {
+    if (o.value !== 'price') o.hidden = o.disabled = o.value === 'lvidx' ? !ix : free;
+  }
   // a new one starts at the last price: the chart's, or the quote's where there are no bars (the page around a layout's charts)
   const at = a?.kind === 'price' ? (chan ? p.price2 : p.price) : price ?? (dlg.sym === S.symbol && S.lastBar ? S.lastBar.c : symQuote(dlg.sym)?.last);
   $('#al-title').textContent = `${a ? 'Edit' : 'Create'} alert on ${dlg.sym}`;
-  $('#al-src').value = !a ? (src && !free ? src : 'price') : a.kind === 'price' ? 'price' : a.kind === 'level' || a.kind === 'ifthen' ? a.kind
-    : a.kind === 'ind' ? `i:${indBase(p.a.ind)}` : p.study;
+  $('#al-src').value = !a ? (src && (!free || (src === 'lvidx' && ix)) ? src : 'price') : a.kind === 'price' ? 'price'
+    : a.kind === 'level' || a.kind === 'ifthen' || a.kind === 'lvidx' ? a.kind
+    : a.kind === 'ind' ? `i:${indBase(indRun(p).ind)}` : a.kind === 'flow' ? `f:${p.type}` : p.study;
   indDlgFill(a?.kind === 'ind' ? p : null);
+  if (!a && $('#al-src').value.startsWith('i:')) indDlgDefaults($('#al-src').value.slice(2), ind);
   $('#al-op').value = a?.kind === 'price' || a?.kind === 'ind' ? p.direction : 'cross';
   $('#al-v1').value = at != null ? fmtSym(dlg.sym, snap(at, dlg.sym)) : '';
   $('#al-v2').value = chan ? fmtSym(dlg.sym, p.price) : '';
-  $('#al-band').value = String(p.band ?? 0);
+  if ($('#al-src').value in VW_STUDY_NAMES) vwDlgBands($('#al-src').value, vw, a?.kind === 'study' ? p : null);
+  if ($('#al-src').value === 'orng') orDlgLines(or, a?.kind === 'study' ? p : null);
   $('#al-prof').value = p.profile || 'eth';
   $('#al-which').value = p.which || 'current';
   $('#al-tol').value = p.tolerance_ticks ?? 0;
@@ -4989,6 +8454,7 @@ function openAlertDialog({ price, alert, sym, src } = {}) {   // sym: another sy
   $('#al-rearm').value = p.rearm_ticks ?? 8;
   dlg.ifRows = a?.kind === 'ifthen' ? p.rows : 'all';
   if ($('#al-src').value === 'ifthen') ifDlgLoad();
+  if ($('#al-src').value.startsWith('f:')) flowSafe(() => flowDlgOpen(a, { ind }));   // (a new big trade: once every 5 min)
   $('#al-del').hidden = !a;
   $('#al-ok').textContent = a ? 'Save' : 'Create';
   syncDlg();
@@ -5012,10 +8478,12 @@ function dlgBody() {
     b.expires = ms;
   }
   if (src.startsWith('i:')) return indDlgBody(b, src.slice(2));
+  if (src.startsWith('f:')) return flowSafe(() => flowDlgBody(b, src.slice(2)), null);
   if (src === 'price') {
     const v1 = num($('#al-v1').value);
     if (!Number.isFinite(v1)) { toast('Enter a price'); $('#al-v1').focus(); return null; }
     Object.assign(b, { kind: 'price', price: v1, direction: $('#al-op').value });
+    if (dlg.sym === S.symbol && chartOwnIbkr()) b.ibkr = true;   // its price read off Interactive Brokers data: app notifications and private Discord only
     if (CHANNEL.has(b.direction)) {
       const v2 = num($('#al-v2').value);
       if (!Number.isFinite(v2) || snap(v2, dlg.sym) === snap(v1, dlg.sym)) { toast('A channel needs two different prices'); $('#al-v2').focus(); return null; }
@@ -5030,13 +8498,22 @@ function dlgBody() {
   b.tolerance_ticks = tol;
   b.rearm_ticks = Number.isNaN(rearm) ? dlg.edit?.params.rearm_ticks ?? 8 : rearm;
   if (src === 'level') return { ...b, kind: 'level' };
+  if (src === 'lvidx') return { ...b, kind: 'lvidx', future: dlg.ixFut, prov: $('#al-ix-prov').checked };
   if (src === 'ifthen') {
     const rows = ifDlgRows();
     if (!rows) { toast('Pick a row, or All rows'); return null; }
     return { ...b, kind: 'ifthen', rows };
   }
   Object.assign(b, { kind: 'study', study: src });
-  if (src.includes('vwap')) b.band = Number($('#al-band').value);
+  if (src === 'orng') {   // the line picked, on the hours it was listed for
+    const o = dlg.orLines?.[Number($('#al-orline').value)];
+    if (!o) { toast('Pick a line'); return null; }
+    return { ...b, line: o.line, rth: !!o.rth };
+  }
+  if (src in VW_STUDY_NAMES) {   // its band, in the kind of bands its VWAP has
+    b.band = Number($('#al-band').value);
+    if (b.band && dlg.vwMode === 'pct') b.mode = 'pct';
+  }
   else Object.assign(b, { profile: $('#al-prof').value, which: $('#al-which').value });
   return b;
 }
@@ -5048,10 +8525,14 @@ function sameAlert(a, b) {
     const was = { ...p, a: indLineNew(p.a), b: indLineNew(p.b) };   // a series as saved before there were more, as the dialog shows it
     delete was.expires;
     delete was.every_min;   // how often: its trigger
-    return same(was, { a: b.a, b: b.b, spec: b.spec, on: b.on, direction: b.direction, ...(b.rth ? { rth: true } : {}) });
+    return same(was, { a: b.a, b: b.b, ...(b.c ? { c: b.c } : {}), spec: b.spec, on: b.on, direction: b.direction, ...(b.rth ? { rth: true } : {}) });
   }
+  if (b.kind === 'flow') return flowSame(p, b.flow);
+  if (b.kind === 'lvidx') return p.future === b.future && (p.prov !== false) === b.prov;   // another future, or provisional lines: anew
   if (b.kind !== 'study') return true;   // (an If/Then alert's rows are PATCHed: it keeps its place and history)
-  return p.study === b.study && (b.study.includes('vwap') ? (p.band ?? 0) === b.band : p.profile === b.profile && p.which === b.which);
+  if (b.study === 'orng') return p.study === 'orng' && same(orAlertLine(p), b.line) && !!p.rth === !!b.rth;
+  return p.study === b.study && (b.study in VW_STUDY_NAMES ? (p.band ?? 0) === b.band && (p.band ? p.mode || 'sd' : '') === (b.band ? b.mode || 'sd' : '')
+    : p.profile === b.profile && p.which === b.which);
 }
 $('#al-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -5066,7 +8547,7 @@ $('#al-form').onsubmit = async (e) => {
     } else if (sameAlert(a, b)) {   // saving restarts a stopped alert, as on TradingView
       const patch = { enabled: true, repeat: b.repeat, note: b.note, expires: b.expires || 0 };
       if (b.every_min || a.params.every_min) patch.every_min = b.every_min || 0;   // 0: no longer (Every time or Only once)
-      if (b.kind === 'price') Object.assign(patch, { price: b.price, direction: b.direction, price2: b.price2 });
+      if (b.kind === 'price') Object.assign(patch, { price: b.price, direction: b.direction, price2: b.price2, ...(b.ibkr ? { ibkr: true } : {}) });
       else Object.assign(patch, { tolerance_ticks: b.tolerance_ticks, rearm_ticks: b.rearm_ticks });
       if (b.kind === 'ifthen') patch.rows = b.rows;
       await api('PATCH', `/api/alerts/${a.id}`, patch);
@@ -5082,9 +8563,88 @@ $('#al-src').onchange = () => {
   const src = $('#al-src').value;
   if (!dlg.edit && !(dlg.every || Number.isNaN(dlg.every))) dlg.repeat = src !== 'price';   // touches re-arm; indicator alerts once a bar (a wait picked stays)
   if (src.startsWith('i:')) indDlgDefaults(src.slice(2));
+  if (src in VW_STUDY_NAMES) vwDlgBands(src);
+  if (src === 'orng') orDlgLines();
   if (src === 'ifthen') ifDlgLoad();
+  if (src.startsWith('f:')) flowSafe(() => flowDlgDefaults(src.slice(2)));
   syncDlg();
 };
+// The weekly to yearly VWAPs in the Condition list, after the RTH VWAP (made here: web/index.html stays as main has it).
+$('#al-src option[value="rth_vwap"]').after(...Object.entries(VW_STUDY_NAMES).slice(2).map(([v, t]) => new Option(t[0].toUpperCase() + t.slice(1), v)));
+// Opening range and session level alerts (the server's orng.py, study_alerts): the Condition, after Daily levels, and its
+// Line list (made here: web/index.html stays as main has it). The lines are those of the chart's copy given (its legend
+// row's Add alert), else of the first one shown, else a new one's: each window's high, low, mid and extensions, then
+// every session level, on the chart's hours (an RTH chart's: the regular hours only, as it draws them).
+$('#al-src option[value="level"]').after(new Option('Opening range and session levels', 'orng'));
+// ES levels on SPX (NQ levels on NDX): on an index chart, its converted lines (index_levels.py AlertLines; the server
+// checks them on the index's quotes); and whether the provisional lines before 08:31 CT count, as the chart's copy
+// draws them or not. Made here: web/index.html stays as main has it.
+$('#al-src option[value="ifthen"]').after(new Option('ES levels on SPX', 'lvidx'));
+{
+  const row = document.createElement('label');
+  row.className = 'fld';
+  row.id = 'al-ix-row';
+  row.hidden = true;
+  row.innerHTML = '<span>Before 08:31 CT</span><span class="chk"><input type="checkbox" id="al-ix-prov" checked> the provisional lines (dashed), from the session before\'s close</span>';
+  $('#al-tol-row').before(row);
+}
+// The future whose converted lines an alert on dlg.sym watches (an edit: its own; on this chart: the copy's pair, as
+// drawn), named in the condition list, and its provisional lines' box; false when dlg.sym is no index with one.
+function ixDlgSync(a) {
+  const here = dlg.sym === S.symbol && ixHere() ? ixFut() : null;
+  const fut = a?.kind === 'lvidx' ? a.params.future : here || ixPairOf(dlg.sym);
+  if (!fut || !IX_PAIRS[fut]) return false;
+  dlg.ixFut = fut;
+  $('#al-src option[value="lvidx"]').textContent = `${fut} levels on ${IX_PAIRS[fut].index}`;
+  $('#al-ix-prov').checked = a?.kind === 'lvidx' ? a.params.prov !== false : here ? ixSet().prov : true;
+  return true;
+}
+{
+  const row = document.createElement('label');
+  row.className = 'fld';
+  row.id = 'al-or-row';
+  row.hidden = true;
+  row.innerHTML = '<span>Line</span><select id="al-orline"></select>';
+  $('#al-band-row').after(row);
+}
+// An alert's line as the dialog lists it: { or?: {start, min, to?}, line, m? }.
+const orAlertLine = (p) => ({ ...(p.or ? { or: { start: p.or.start, min: p.or.min, ...(p.or.to ? { to: p.or.to } : {}) } } : {}), line: p.line, ...(p.line === 'ext' ? { m: p.m } : {}) });
+function orAlertName(p) {   // as the server names it (orng.describe): "OR 15 high", "OR 30 Globex +1x", "prior close"
+  const names = { hi: 'session high', lo: 'session low', open: 'session open', mid: 'session mid', rth_open: 'RTH open', prior_hi: 'prior high',
+    prior_lo: 'prior low', prior_close: 'prior close', week_hi: 'prior week high', week_lo: 'prior week low', month_hi: 'prior month high', month_lo: 'prior month low' };
+  const what = p.or ? `${orWinName(p.or)} ${p.line === 'ext' ? `${p.m > 0 ? '+' : '-'}${Math.abs(p.m)}x` : p.line}` : names[p.line] || p.line;
+  return `${what}${p.rth ? ' (RTH)' : ''}`;
+}
+function orDlgLines(key = null, p = null) {
+  const keys = orShown();
+  key = key && keys.includes(key) ? key : keys[0] || null;
+  const a = key ? orOf(key) : orClean(orStart('orng'), 'orng'), rth = p ? !!p.rth : !!(S.rth && inst().rth && dlg.sym === S.symbol);
+  const lines = [];
+  for (const w of a.wins.filter((x) => x.on && !(rth && x.to))) {   // (regular hours only: a window up to their open or their close has no line in them)
+    const or = { start: w.start, min: w.min, ...(w.to ? { to: w.to } : {}), ...(w.name ? { name: w.name } : {}) };
+    lines.push({ or, line: 'high' }, { or, line: 'low' }, { or, line: 'mid' });
+    if (a.extOn) for (const m of a.ext) lines.push({ or, line: 'ext', m }, { or, line: 'ext', m: -m });
+  }
+  lines.push(...OR_LEVELS.map(([, , , , , , line]) => ({ line })));
+  const had = p ? orAlertLine(p) : null;
+  if (had && !lines.some((l) => same(orAlertLine(l), had))) lines.unshift({ ...had, ...(p.or ? { or: p.or } : {}) });
+  dlg.orLines = lines.map((line) => ({ line, rth }));
+  $('#al-orline').replaceChildren(...dlg.orLines.map((o, i) => new Option(orAlertName({ ...o.line, rth: o.rth }), String(i))));
+  $('#al-orline').value = String(had ? lines.findIndex((l) => same(orAlertLine(l), had)) : 0);
+}
+// A VWAP alert's Line list, from the chart's VWAP of that period (the one given: its legend row's Add alert): the VWAP,
+// then each band above and below at its multiplier, standard deviations or percent as that VWAP has them (dlg.vwMode); no
+// such VWAP on the chart: TradingView's 1, 2 and 3 standard deviations. An alert being edited: its own band and kind.
+function vwDlgBands(study, key = null, p = null) {
+  const anchor = Object.keys(VW_STUDY).find((k) => VW_STUDY[k] === study);
+  key = key && vwStudy(key) === study ? key : vwShown().find((k) => vwOf(k).anchor === anchor) || null;
+  const a = key ? vwOf(key) : vwClean({ anchor }, 'vw_2'), mode = p ? (p.mode === 'pct' ? 'pct' : 'sd') : a.mode;
+  const ms = key ? [...new Set(a.bands.map((b) => b.m).filter((m) => m > 0))] : [1, 2, 3];
+  if (p?.band && !ms.includes(Math.abs(p.band))) ms.push(Math.abs(p.band));
+  dlg.vwMode = mode;
+  $('#al-band').replaceChildren(new Option('VWAP', '0'), ...ms.flatMap((m) => [new Option(`${vwBandText(m, mode)} band`, String(m)), new Option(`${vwBandText(-m, mode)} band`, String(-m))]));
+  $('#al-band').value = String(p?.band ?? 0);
+}
 // ---- If/Then bands in the dialog: All rows (whatever the plan holds as it changes), or rows picked from the plan as
 // it is now, each named by its LO and HI so the choice holds through a new paste. A row picked before and not in the
 // plan now stays listed (and kept) until unticked. ----
@@ -5134,61 +8694,316 @@ $('#al-if-all').onchange = (e) => {   // unticked: every row the plan has now, t
 $('#al-if-list').onchange = () => { dlg.ifRows = ifDlgRows() || []; };
 // ---- indicator alerts in the dialog: an EMA, SMA, RSI or MACD line on a timeframe, against the price, a value or
 // another line; checked on bar close or intrabar (ind_alerts.py) ----
-const IND_SPECS = ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1D'];
+const IND_SPECS = ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'];
+// The timeframes they run on (ind_alerts.clean_params): whole minutes and hours up to a day, N days, 1W and 1M, so a
+// chart's or a copy's own (7m, 45m, 3h, 2D) too; the dialog lists IND_SPECS and adds those (alSpecs). Not seconds,
+// ticks, volume, range or Renko, nor 2W or 3M.
+const IND_SPEC_WORDS = 'Indicator alerts run on time bars of whole minutes or hours up to a day, days, 1 week and 1 month';
+function indSpecOk(spec) {
+  const m = /^([1-9]\d*)([mhDWM])$/.exec(spec || ''), n = m ? Number(m[1]) : 0;
+  return !!m && ({ m: n <= 1440, h: n <= 24, D: n <= 365, W: n === 1, M: n === 1 })[m[2]];
+}
+function alSpecs(...extra) {
+  const want = [...new Set([...IND_SPECS, ...extra.filter(indSpecOk)])].sort((a, b) => taTfSec(a) - taTfSec(b)), sel = $('#al-ispec');
+  if ([...sel.options].map((o) => o.value).join() !== want.join()) sel.replaceChildren(...want.map((x) => new Option(x, x)));
+}
+{   // what an indicator alert watches when it isn't the chart's bars (indSpecNote): under the indicator's row
+  const note = Object.assign(document.createElement('p'), { className: 'hint', id: 'al-inote', hidden: true });
+  note.setAttribute('role', 'note');
+  $('#al-i-row').after(note);
+}
+{   // a channel (IND_CHANNEL): what it watches before the operator ("Price  Entering channel"), the price or a line; its
+  // upper and lower bounds under it, each a line of the indicator or a value; what it fires on under them. Made here:
+  // web/index.html stays as main has it
+  const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+  const pair = el('span', { className: 'pair' }), cw = el('select', { id: 'al-cw', hidden: true });
+  cw.setAttribute('aria-label', 'What it watches: the price or a line');
+  $('#al-op').before(pair);
+  pair.append(cw, $('#al-op'));
+  $('#al-op option[value="exit"]').after(new Option(OPS.inside, 'inside'), new Option(OPS.outside, 'outside'));
+  const bound = (k, label) => {
+    const row = el('div', { className: 'fld', id: `al-c${k}-row`, hidden: true }), duo = el('span', { className: 'pair' });
+    const sel = el('select', { id: `al-c${k}` }), v = el('input', { id: `al-c${k}v`, inputMode: 'decimal', placeholder: 'value' });
+    sel.setAttribute('aria-label', `${label}: a line or a value`);
+    v.setAttribute('aria-label', `${label} value`);
+    v.style.width = '88px';
+    duo.append(sel, v);
+    row.append(el('span', { textContent: label }), duo);
+    return row;
+  };
+  $('#al-op-row').after(bound('u', 'Upper bound'), bound('l', 'Lower bound'), el('small', { className: 'hint', id: 'al-chan-hint', hidden: true }));
+}
 const indBase = (k) => (k.startsWith('macd') ? 'macd' : k.startsWith('rsi') ? 'rsi' : k);
 $('#al-ispec').replaceChildren(...IND_SPECS.map((s) => new Option(s, s)));
-{   // every indicator with lines, by group, after the price and the studies
+// Whether an indicator has alerts: one with lines, but Accumulation/Distribution, whose total starts at the first bar loaded,
+// the chart's at one and the server's at another.
+const indAlerts = (kind) => IND_DEFS[kind].lines.length > 0 && IND_DEFS[kind].alert !== false;
+{   // every indicator with alerts, by group, after the price and the studies
   const groups = new Map();
-  for (const [t, d] of Object.entries(IND_DEFS)) if (d.lines.length) (groups.get(d.group) || groups.set(d.group, []).get(d.group)).push(new Option(d.long || d.name, `i:${t}`));
+  for (const [t, d] of Object.entries(IND_DEFS)) if (indAlerts(t)) (groups.get(d.group) || groups.set(d.group, []).get(d.group)).push(new Option(d.long || d.name, `i:${t}`));
   for (const [g, opts] of groups) { const og = document.createElement('optgroup'); og.label = `Indicators: ${g}`; og.append(...opts); $('#al-src').append(og); }
 }
 dlg.on = 'close';
 function setOn(v) { dlg.on = v; $('#al-on').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v)); }
 $('#al-on').onclick = (e) => { const b = e.target.closest('button'); if (b) setOn(b.dataset.v); };
 // What a line starts against, as TradingView's: an oscillator its overbought level, MACD and Stochastics their signal
-// line, the rest the price.
+// line, the rest the price. An object: by line, where they differ (ADR's levels are prices, its range and how much of it is
+// used are not); one line's own { v, op }: with the condition that goes with it (0.5 is between a squeeze's 1 and 0).
 const IND_AGAINST = { rsi: 70, stoch: 'l:d', stochrsi: 0.8, willr: -25, cci: 100, mom: 0, roc: 0, adx: 25, atr: null, obv: null, mfi: 80,
-  volma: null, rvol: 2, macd: 'l:avg' };
-// The settings, line and what it crosses, for one indicator: fields built from its settings (ta.js IND_DEFS).
+  volma: null, rvol: 2, macd: 'l:avg', macross: 'l:slow', squeeze: { v: 0, on: { v: 0.5, op: 'below' } }, chop: 38.2, bbw: null, aroon: 'l:down', cmf: 0,
+  adr: { adr: null, used: { v: 100, op: 'above' } } };
+// What that is for one line, { v, op } (op: the condition, or none).
+function indAgainstOf(kind, line) {
+  const a = kind in IND_AGAINST ? IND_AGAINST[kind] : 'price', x = a !== null && typeof a === 'object' ? (line in a ? a[line] : 'price') : a;
+  return x !== null && typeof x === 'object' ? x : { v: x };
+}
+// Whether a line is a price, on the chart's scale: what the price, or an average of it, can cross.
+const indIsPrice = (kind, line) => !IND_DEFS[kind].pane && !(kind === 'adr' && ['adr', 'used'].includes(line));
+// What a line's numbers are, said under it where a wrong value would leave the alert waiting for good.
+function indLineNote(kind, line, vs) {
+  if (kind === 'squeeze' && line === 'on') return '1 while the squeeze is on, 0 while it is off. Crossing down 0.5: it fired.';
+  if (kind === 'adr' && line === 'used') return 'How much of the average range is used up, in percent. It only rises within its day, week or month: use Crossing up.';
+  if (kind === 'adr' && line === 'adr') return 'The average range itself, in points. The levels are its other lines.';
+  if (kind === 'bbw' && line === 'v' && ['l:hi', 'l:lo'].includes(vs)) return `Against the ${vs === 'l:hi' ? 'highest' : 'lowest'} of the bars before the one it is on: past it is a new ${vs === 'l:hi' ? 'high' : 'low'}.`;
+  if (kind === 'obv' && vs === 'value') return "Its total starts at the first bar loaded, the alert's at another than the chart's: a number read off the chart does not fit.";
+  return '';
+}
+
+// The settings, line and what it crosses, for one indicator: fields built from its settings (ta.js IND_DEFS), its periods
+// then its source, moving average types and their numbers (each number shown with the types that use it), from x (the
+// chart's copy, or the alert's series); each with its name over it, as the Indicators dialog names it.
 function indDlgBuild(kind, x = {}) {
   const def = IND_DEFS[kind], el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
-  $('#al-iparams').replaceChildren(...def.params.map(([k, label, d, lo, hi, o]) => {
-    if (o?.choices) { const s = el('select', { id: `al-ip-${k}`, title: label }); s.append(...o.choices.map((c) => new Option(c, c))); s.value = x[k] ?? d; s.setAttribute('aria-label', label); return s; }
-    const i = el('input', { id: `al-ip-${k}`, type: 'number', min: lo, max: hi, step: o?.step || 1, value: x[k] ?? d, title: label, style: 'width:60px' });
+  const cap = (label, ctl) => { const l = el('label', { className: 'al-ip' }); l.append(el('small', { textContent: label }), ctl); return l; };
+  const c = indClean({ ...x, type: kind }), sel = (k, label, opts, v) => {
+    const s = el('select', { id: `al-ip-${k}`, title: label });
+    s.append(...opts.map(([val, t]) => new Option(t, val)));
+    s.value = v;
+    s.setAttribute('aria-label', label);
+    return s;
+  };
+  const num = (k, label, lo, hi, o, v) => {
+    const i = el('input', { id: `al-ip-${k}`, type: 'number', ...indArrows(lo, o), max: hi, value: v, title: label, style: indBoxCss(v, 60) });
     i.setAttribute('aria-label', label);
     return i;
-  }));
-  $('#al-iline').replaceChildren(...def.lines.map(([k, label]) => new Option(label, k)));
-  $('#al-iline').value = x.line || def.lines[0][0];
-  $('#al-iline').hidden = def.lines.length < 2;
-  const vs = [['price', 'Price'], ['value', 'Value'], ['ema', 'EMA'], ['sma', 'SMA'], ...(def.lines.length > 1 ? def.lines.map(([k, label]) => [`l:${k}`, label]) : [])];
+  };
+  const rows = [];
+  for (const x2 of indInputs(c)) {
+    const [k, label] = [x2.name, x2.label];
+    let ctl;
+    if (x2.by === 'src') ctl = sel(k, 'Source', Object.keys(IND_SRC).map((v) => [v, v]), indSrc(c));
+    else if (x2.by === 'ma') {
+      ctl = sel(k, label, def.ma[x2.slot][1].map(([v, t]) => [v, t]), indMa(c, x2.slot));
+      let was = ctl.value;
+      ctl.onchange = () => {   // (a size goes with its unit: ZigZag's)
+        const unit = def.unit?.by === x2.slot ? def.unit.of : null, name = (v) => def.ma[x2.slot][1].find(([y]) => y === v)[1];
+        const move = unit && indMore('unitMove', null, def, name(ctl.value), name(was), Number($(`#al-ip-${unit}`).value));
+        if (move) Object.assign($(`#al-ip-${unit}`), { value: move[unit], style: indBoxCss(move[unit], 60) });
+        was = ctl.value;
+        indDlgLines(kind);
+        indDlgSync();
+      };
+    } else if (x2.choices) ctl = sel(k, label, x2.choices.map((v) => [v, v]), x[k] ?? x2.default);
+    else ctl = num(k, label, x2.min, x2.max, x2.type === 'float' ? def[x2.by === 'xp' ? 'xp' : 'params'].find(([y]) => y === k)[5] : null,
+      x2.by === 'xp' ? indXp(c, k) : x[k] ?? x2.default);
+    rows.push(cap(label, ctl));
+  }
+  $('#al-iparams').replaceChildren(...rows);
+  indDlgLines(kind, x.line);
+}
+// The setting the indicator's fields show now, as the chart keeps one (numbers as typed).
+function indDlgSetting(kind) {
+  const def = IND_DEFS[kind], v = (k) => $(`#al-ip-${k}`)?.value, out = { type: kind };
+  for (const [k, , , , , o] of def.params) out[k] = o?.choices ? v(k) : Number(v(k));
+  if (def.src) out.src = v('src');
+  if (def.ma) out.ma = Object.fromEntries(Object.keys(def.ma).map((slot) => [slot, v(`ma_${slot}`)]));
+  for (const [k] of def.xp || []) out[k] = Number(v(k));
+  return out;
+}
+// Its lines as these settings draw them (RSI's bands only with SMA + Bollinger Bands): the line it watches and the ones
+// it can be against; the numbers only with the types that use them.
+function indDlgLines(kind, want = $('#al-iline').value) {
+  const def = IND_DEFS[kind], c = indClean(indDlgSetting(kind)), lines = indLinesOn(c), vs0 = $('#al-vs').value;
+  for (const [k, , , , , o] of def.xp || []) {   // (with its name: the label around it)
+    const e = $(`#al-ip-${k}`), off = !indOn(c, o?.on);
+    e.hidden = off;
+    if (e.parentElement?.classList?.contains('al-ip')) e.parentElement.hidden = off;
+  }
+  $('#al-iline').replaceChildren(...lines.map(([, k, label]) => new Option(label, k)));
+  $('#al-iline').value = lines.some(([, k]) => k === want) ? want : lines[0][1];
+  $('#al-iline').hidden = lines.length < 2;
+  indVsList(kind, vs0);
+  // a channel's series (the price, for an indicator drawn on it, or a line) and its bounds (a line or a value), as
+  // picked while they are there
+  const keep = (id, opts) => {
+    const e = $(id), was = e.value;
+    e.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
+    if (opts.some(([v]) => v === was)) e.value = was;
+  };
+  keep('#al-cw', [...(def.pane ? [] : [['price', 'Price']]), ...lines.map(([, k, label]) => [k, label])]);
+  for (const id of ['#al-cu', '#al-cl']) keep(id, [...lines.map(([, k, label]) => [`l:${k}`, label]), ['value', 'Value']]);
+}
+// What the line picked can be against: the price and its averages only for one that is a price (else only where the alert
+// opened to edit has it: want), a value, another of its lines.
+function indVsList(kind, want = $('#al-vs').value) {
+  const line = $('#al-iline').value, lines = indLinesOn(indClean(indDlgSetting(kind))), price = indIsPrice(kind, line);
+  const vs = [...[['price', 'Price']].filter(([v]) => price || v === want && dlg.edit), ['value', 'Value'],
+    ...[['ema', 'EMA'], ['sma', 'SMA']].filter(([v]) => price || v === want && dlg.edit), ...(lines.length > 1 ? lines.map(([, k, label]) => [`l:${k}`, label]) : [])];
   $('#al-vs').replaceChildren(...vs.map(([v, t]) => new Option(t, v)));
+  $('#al-vs').value = vs.some(([v]) => v === want) ? want : 'value';
 }
-function indDlgDefaults(kind) {   // TradingView-like starting points
-  indDlgBuild(kind);
-  $('#al-ispec').value = IND_SPECS.includes(S.spec) ? S.spec : '5m';
-  const def = IND_DEFS[kind], against = kind in IND_AGAINST ? IND_AGAINST[kind] : 'price';
-  $('#al-vs').value = typeof against === 'string' ? against : 'value';
+// Another line picked: what it can be against, and its own start where that is another (ADR used: 100 percent, not the
+// price); what was typed stays otherwise.
+function indLinePicked() {
+  const kind = $('#al-src').value.slice(2), was = JSON.stringify(indAgainstOf(kind, dlg.iline)), op = indAgainstOf(kind, dlg.iline).op;
+  const now = indAgainstOf(kind, $('#al-iline').value);
+  indVsList(kind);
+  if (JSON.stringify(now) !== was || $('#al-vs').value === `l:${$('#al-iline').value}`) {
+    indAgainst(kind);
+    if (!now.op && op && $('#al-op').value === op) $('#al-op').value = 'cross';
+  }
+  dlg.iline = $('#al-iline').value;
+  indDlgSync();
+}
+$('#al-iline').onchange = indLinePicked;
+// A new indicator alert starts from the chart's copy of it (the one given, from its legend row or pane, else the
+// chart's first of its kind: its periods), else its defaults; on the chart's timeframe, or the nearest the alerts run
+// on, saying so (indSpecNote); against TradingView-like starting points. A copy on a higher timeframe: on that
+// timeframe (1W and 1M too: the server's weekly and monthly bars), on Bar close with Wait for timeframe closes (when the
+// chart's line steps), else Intrabar (the forming bar's value, as the chart's line moves with each trade).
+function indDlgDefaults(kind, c = null) {
+  const copy = c?.type === kind ? c : S.indCfg.find((x) => x.type === kind) || null, tf = copy?.tf ? htfOf(copy).tf : null;
+  indDlgBuild(kind, copy || {});
+  dlg.htf = tf ? { tf, wait: copy.wait !== false, own: !!IND_DEFS[kind].tfs } : null;
+  alSpecs(S.spec, tf);
+  $('#al-ispec').value = indAlertSpec(tf || S.spec);
+  if (tf) setOn(copy.wait !== false ? 'close' : 'bar');
+  if (IND_DEFS[kind].tfs) { $('#al-ispec').value = copy?.tf || IND_DEFS[kind].tfs[0]; setOn('bar'); }   // ADR: its days, weeks or months, on every trade
+  else if (dlg.tfs && !tf) setOn('close');   // (picked after ADR in the same dialog: back to where one starts)
+  dlg.tfs = !!IND_DEFS[kind].tfs;
+  indAgainst(kind);
+  indChanDefaults(kind, copy);
+  indSpecNote();
+}
+// What a line crosses at first, as TradingView's (IND_AGAINST): another of its lines when that is the line itself.
+function indAgainst(kind) {
+  const line = $('#al-iline').value, { v: against, op } = indAgainstOf(kind, line);
+  indVsList(kind, typeof against === 'string' ? against : 'value');
   $('#al-vsv').value = typeof against === 'number' ? against : '';
-  if (def.lines.length > 1 && $('#al-vs').value === `l:${$('#al-iline').value}`) $('#al-vs').value = 'price';
+  if (against === `l:${line}`) $('#al-vs').value = `l:${indLinesOn(indClean(indDlgSetting(kind))).map(([, k]) => k).find((k) => k !== line)}`;
+  if (op && !IND_CHANNEL.has($('#al-op').value)) $('#al-op').value = op;
+  dlg.iline = line;
 }
+// A channel's series and bounds at first, as TradingView's band alerts: the price between the copy's upper and lower
+// lines (Bollinger, Keltner, Donchian, the regression channel; Ichimoku's cloud; Pivots' R1 and S1, Camarilla's R3 and
+// S3); an oscillator between its highest and lowest levels shown (RSI 70 and 30), else its bands (RSI's and CCI's with
+// SMA + Bollinger Bands); anything else its line, or the price, against values to type.
+const IND_CHAN_PAIR = { ichimoku: ['spanA', 'spanB'], pivots: ['r1', 's1'], camarilla: ['r3', 's3'], rsi: ['bbu', 'bbl'], cci: ['bbu', 'bbl'],
+  macross: ['fast', 'slow'], swing: ['hi', 'lo'], zigzag: ['top', 'bot'] };
+function indChanDefaults(kind, copy = S.indCfg.find((x) => x.type === kind) || null) {
+  const def = IND_DEFS[kind], on = indLinesOn(indClean(indDlgSetting(kind))).map(([, k]) => k);
+  const [u, l] = IND_CHAN_PAIR[kind] || ['upper', 'lower'], pair = on.includes(u) && on.includes(l);
+  const lv = indLevels(indClean({ ...copy, type: kind })).filter((x) => x.show).map((x) => x.value);
+  const set = (k, v) => {   // a line's key, a number, or '' (a value to type)
+    $(`#al-c${k}`).value = typeof v === 'string' && v ? `l:${v}` : 'value';
+    $(`#al-c${k}v`).value = typeof v === 'number' ? v : '';
+  };
+  $('#al-cw').value = def.pane ? $('#al-iline').value : 'price';
+  if (def.pane && new Set(lv).size > 1) { set('u', Math.max(...lv)); set('l', Math.min(...lv)); }
+  else if (pair) { set('u', u); set('l', l); }
+  else { set('u', def.pane ? '' : on[0]); set('l', ''); }   // the price between a line and a value
+}
+// The timeframe an indicator alert watches for a chart: its own where alerts run on it (indSpecOk: 7m, 45m, 3h, 2D
+// too), else the nearest shorter one (2W: 1W, 3M: 1M, seconds: 1m); tick, volume, range and Renko: 5m.
+function indAlertSpec(spec) {
+  if (indSpecOk(spec)) return spec;
+  const sec = /^\d+[smhDWM]$/.test(spec) ? specSeconds(spec) : 0;
+  if (!sec) return '5m';
+  return [...IND_SPECS].reverse().find((x) => specSeconds(x) <= sec) || '1m';
+}
+// A chart's bars in words: 2000-tick bars, 16-tick range bars, 5-minute bars.
+function specWords(spec) {
+  const n = parseInt(spec, 10), u = spec.replace(/^\d+/, '');
+  const w = { s: 'second', m: 'minute', h: 'hour', D: 'day', W: 'week', M: 'month', t: 'tick', v: 'contract volume', r: 'tick range', k: 'tick Renko' }[u];
+  return w ? `${n}-${w} bars` : `${spec} bars`;
+}
+// Said under the indicator when the chart's bars are not ones the alerts run on (a tick, range, volume or Renko chart,
+// seconds, 7 minutes, 2 days...): what the alert watches instead.
+function indSpecNote() {
+  const off = !indSpecOk(S.spec) && dlg.edit?.kind !== 'ind', h = dlg.edit ? null : dlg.htf, spec = $('#al-ispec').value;
+  dlg.inote = h ? htfAlertNote(h, spec)
+    : off ? `This chart has ${specWords(S.spec)}. ${IND_SPEC_WORDS}, so this one watches ${specWords(spec)}, not the chart's.` : '';
+  indNotes();
+}
+// The notes under the indicator: what it watches (indSpecNote) and what the line picked is.
+function indNotes() {
+  const kind = $('#al-src').value, ind = kind.startsWith('i:'), chan = IND_CHANNEL.has($('#al-op').value);
+  const text = !ind ? '' : [dlg.inote, chan ? '' : indLineNote(kind.slice(2), $('#al-iline').value, $('#al-vs').value)].filter(Boolean).join(' ');
+  $('#al-inote').textContent = text;
+  $('#al-inote').hidden = !text;
+}
+// What an alert from a copy on a higher timeframe watches, under the indicator.
+function htfAlertNote(h, spec) {
+  if (h.own && spec === h.tf) {
+    const day = { '1D': 'day', '1W': 'week', '1M': 'month' }[h.tf];
+    return `Its lines are the ${day}'s, as on the chart. Intrabar checks every trade and fires at most once a ${day}. Bar close looks once, as the ${day} closes: did it end past the line, from its open.`;
+  }
+  const what = `This copy is on ${specWords(h.tf)} with Wait for timeframe closes ${h.wait ? 'on' : 'off'}`;
+  if (spec !== h.tf && !indSpecOk(h.tf)) return `${what}. ${IND_SPEC_WORDS}, so this one watches ${specWords(spec)}, not the copy's.`;
+  if (spec !== h.tf) return `${what}. This alert watches ${specWords(spec)}, not the copy's.`;
+  return h.wait ? `${what}, so the alert watches ${specWords(spec)} and starts on Bar close: it checks as each one closes, when the chart's line steps.`
+    : `${what}, so the alert watches ${specWords(spec)} and starts on Intrabar: each trade with the forming bar's value, as the chart's line moves.`;
+}
+$('#al-ispec').onchange = indSpecNote;
 function indDlgFill(p) {
+  dlg.htf = null;   // (a new one from a copy on a higher timeframe: indDlgDefaults)
+  dlg.tfs = false;
   if (!p) { setOn('close'); return; }
-  const a = indLineNew(p.a), b = indLineNew(p.b);
-  indDlgBuild(a.ind, a);
+  const a = indLineNew(p.a), b = indLineNew(p.b), run = indRun(p);
+  indDlgBuild(run.ind, run);
+  alSpecs(S.spec, p.spec);
   $('#al-ispec').value = p.spec;
-  const sameRun = b.ind === a.ind && b.line !== a.line && IND_DEFS[a.ind].params.every(([k]) => b[k] === a[k]);   // another line of it
-  $('#al-vs').value = 'value' in b ? 'value' : b.ind === 'price' ? 'price' : sameRun ? `l:${b.line}` : b.ind;   // else an EMA or SMA
-  $('#al-vsv').value = 'value' in b ? b.value : b.len || '';
+  if (p.c) {   // a channel: what it watches and its bounds (Crossing, picked instead, starts as a new one would)
+    indAgainst(run.ind);
+    $('#al-cw').value = a.ind === 'price' ? 'price' : a.line;
+    for (const [k, x] of [['u', b], ['l', p.c]]) {
+      $(`#al-c${k}`).value = 'value' in x ? 'value' : `l:${x.line}`;
+      $(`#al-c${k}v`).value = 'value' in x ? x.value : '';
+    }
+  } else {
+    const same = (y) => { const c = indClean({ ...y, type: y.ind }); return JSON.stringify([indTitle(c), c.src, c.ma, ...(IND_DEFS[y.ind].xp || []).map(([k]) => c[k])]); };
+    const sameRun = b.ind === a.ind && b.line !== a.line && same(b) === same(a);   // another line of it (the same settings)
+    indVsList(run.ind, 'value' in b ? 'value' : b.ind === 'price' ? 'price' : sameRun ? `l:${b.line}` : b.ind);   // else an EMA or SMA
+    $('#al-vsv').value = 'value' in b ? b.value : b.len || '';
+    indChanDefaults(run.ind);
+  }
   $('#al-op').value = p.direction;
+  dlg.iline = $('#al-iline').value;
   setOn(p.on);
 }
 function indDlgSync() {
-  const vs = $('#al-vs').value;
+  const vs = $('#al-vs').value, op = $('#al-op').value, chan = IND_CHANNEL.has(op);
   $('#al-vsv').hidden = vs !== 'value' && vs !== 'ema' && vs !== 'sma';
   $('#al-vsv').placeholder = vs === 'value' ? 'value' : 'length';
+  // a channel: what it watches goes before the operator, in place of the line; a bound's box is for a value only
+  $('#al-iline').hidden = chan || $('#al-iline').options.length < 2;
+  $('#al-cw').hidden = !chan || $('#al-cw').options.length < 2;
+  for (const k of ['u', 'l']) $(`#al-c${k}v`).hidden = $(`#al-c${k}`).value !== 'value';
+  if (chan) $('#al-chan-hint').textContent = indChanHint($('#al-src').value.slice(2), op, $('#al-cw').value);
+  indNotes();
   setOn(dlg.on);
 }
+// What a channel fires on (ind_alerts.met), under its bounds.
+function indChanHint(kind, op, w) {
+  const who = w === 'price' ? 'the price' : IND_DEFS[kind].lines.find(([k]) => k === w)?.[1] || w;
+  const what = { enter: `Fires when ${who} is inside the channel and was outside it at the previous bar's close.`,
+    exit: `Fires when ${who} is outside the channel and was inside it at the previous bar's close.`,
+    inside: `Fires each bar ${who} is inside the channel.`, outside: `Fires each bar ${who} is outside the channel.` }[op];
+  // a Donchian channel's lines are the highest high and lowest low of its bars, the bar the price is in too
+  const donch = kind === 'donch' && w === 'price' ? " The price never leaves a Donchian channel: its lines take in each bar's own high and low." : '';
+  return `${what} On a bound counts as inside.${donch}`;
+}
+$('#al-cw').onchange = $('#al-cu').onchange = $('#al-cl').onchange = indDlgSync;
 $('#al-vs').onchange = () => {
   const vs = $('#al-vs').value;
   if (vs === 'ema' || vs === 'sma') $('#al-vsv').value = vs === 'ema' ? 50 : 200;
@@ -5197,14 +9012,28 @@ $('#al-vs').onchange = () => {
 };
 function indDlgBody(b, kind) {
   const def = IND_DEFS[kind], a = { ind: kind, line: $('#al-iline').value };
-  for (const [k, label, , lo, hi, o] of def.params) {
+  for (const [k, label, , lo, hi, o] of [...def.params, ...(def.xp || [])]) {
     const el = $(`#al-ip-${k}`);
     if (o?.choices) { a[k] = el.value; continue; }
+    if (el.hidden) continue;   // (a number its types don't use: the indicator's own)
     const step = o?.step || 1, v = Number(el.value);
     if (el.value === '' || !(v >= lo && v <= hi) || (step === 1 && !Number.isInteger(v))) { toast(`${label}: ${step === 1 ? 'a whole number' : 'a number'} ${lo} to ${hi}`); el.focus(); return null; }
     a[k] = Number((Math.round(v / step) * step).toFixed(indDecimals(step)));
   }
   if (kind === 'macd' && a.fast >= a.slow) { toast('MACD: fast shorter than slow'); return null; }
+  {   // its source and moving average types, and the numbers, kept as the server keeps them: only what isn't the indicator's own
+    const c = indClean({ ...indDlgSetting(kind), ...a, type: kind });
+    for (const [k] of def.xp || []) delete a[k];
+    if (c.src) a.src = c.src;
+    if (c.ma) a.ma = c.ma;
+    for (const [k, , , , , o] of def.xp || []) if (c[k] != null && indOn(c, o?.on)) a[k] = c[k];
+  }
+  // on the bars the chart shows: regular hours only when it does (an edited alert keeps its own)
+  const rth = dlg.edit?.kind === 'ind' ? !!dlg.edit.params.rth : S.rth && !!S.instruments[b.symbol]?.rth;
+  if (IND_CHANNEL.has($('#al-op').value)) {   // a channel: its series and bounds in place of the line and what it crosses
+    const ch = indChanBody(a);
+    return ch && { ...b, kind: 'ind', ...ch, spec: $('#al-ispec').value, on: dlg.on, direction: $('#al-op').value, rth };
+  }
   const vs = $('#al-vs').value, v = $('#al-vsv').value;
   let other;
   if (vs === 'price') other = { ind: 'price' };
@@ -5213,9 +9042,27 @@ function indDlgBody(b, kind) {
     if (other.line === a.line) { toast('Pick another line, the price or a value'); return null; }
   } else if (vs === 'value') { const n = num(v); if (!Number.isFinite(n)) { toast('Enter the value it crosses'); $('#al-vsv').focus(); return null; } other = { value: n }; }
   else { const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 1000) { toast('Length: a whole number'); $('#al-vsv').focus(); return null; } other = { ind: vs, line: 'v', len: n }; }
-  // on the bars the chart shows: regular hours only when it does (an edited alert keeps its own)
-  const rth = dlg.edit?.kind === 'ind' ? !!dlg.edit.params.rth : S.rth && !!S.instruments[b.symbol]?.rth;
   return { ...b, kind: 'ind', a, b: other, spec: $('#al-ispec').value, on: dlg.on, direction: $('#al-op').value, rth };
+}
+// A channel's series and bounds as Save sends them (x: the indicator's line with its settings): {a, b, c}, b the upper
+// bound (two values: the higher one, as the server keeps them), or null and a toast when a bound is missing or is the
+// series it bounds, the two are the same, or the price would be between two values (a price alert's).
+function indChanBody(x) {
+  const w = $('#al-cw').value, a = w === 'price' ? { ind: 'price' } : { ...x, line: w };
+  const bound = (k, what) => {
+    if ($(`#al-c${k}`).value !== 'value') return { ...x, line: $(`#al-c${k}`).value.slice(2) };
+    const n = num($(`#al-c${k}v`).value);
+    if (Number.isFinite(n)) return { value: n };
+    toast(`Enter the ${what} bound`);
+    $(`#al-c${k}v`).focus();
+    return null;
+  };
+  const hi = bound('u', 'upper'), lo = hi && bound('l', 'lower');
+  if (!lo) return null;
+  if (same(hi, lo)) { toast('Pick two different bounds'); return null; }
+  if (same(hi, a) || same(lo, a)) { toast(`Pick bounds other than ${w === 'price' ? 'the price' : 'the line it watches'}`); return null; }
+  if (a.ind === 'price' && 'value' in hi && 'value' in lo) { toast('Pick a line of the indicator for a bound (for two prices, make a Price alert)'); return null; }
+  return 'value' in hi && 'value' in lo && hi.value < lo.value ? { a, b: lo, c: hi } : { a, b: hi, c: lo };
 }
 $('#al-op').onchange = syncDlg;
 function setExp(on) {
@@ -5244,6 +9091,7 @@ $('#al-dlg').addEventListener('keydown', (e) => {   // keys typed here are not c
   e.stopPropagation();
   if (e.key === 'Escape') closeAlertDialog();
 });
+if (typeof flowInit === 'function') flowSafe(flowInit);   // the Order flow conditions, their tags on the chart (flowalerts.js)
 
 // ---- menus and small dialogs ------------------------------------------------------------------------------
 // A menu at (cx, cy). items: { label, fn, key, check, disabled }, 'sep', or an element. Opened from a button
@@ -5296,6 +9144,25 @@ function showMenu(cx, cy, items, owner = null, beside = null) {
   const scroll = m.scrollHeight > m.clientHeight + 1;   // taller than its max-height: it scrolls (else as it was)
   Object.assign(m.style, { overflowX: scroll ? 'hidden' : '', overflowY: scroll ? 'auto' : '' });
 }
+// A menu opened from the keyboard: the focus on its first item; ↑ ↓ Home End go between its items, Esc closes it and
+// gives the focus back to the button that opened it.
+function ctxFocus() { $('#ctx').querySelector('button:not(:disabled)')?.focus(); }
+$('#ctx').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const owner = ctxOwner;
+    e.preventDefault();
+    e.stopPropagation();
+    closeCtx();
+    owner?.focus?.();
+    return;
+  }
+  const items = [...$('#ctx').querySelectorAll('button:not(:disabled)')], i = items.indexOf(document.activeElement);
+  const j = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: items.length - 1 }[e.key];
+  if (j == null || !items.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  items[(j + items.length) % items.length].focus();
+});
 // A name, or a yes/no (input: false): resolves to the text ('' for yes), or null when cancelled. names: the saved
 // ones (templates, presets): a dropdown under the name that narrows as you type (arrows, then Enter or Tab, take one);
 // a name already saved turns OK into Replace. maxLength: how long the text can be; optional: an empty one is an answer.
@@ -5386,6 +9253,7 @@ function openCtx(cx, cy, price, beside = null) {
   showMenu(cx, cy, [
     { label: `Add alert at ${t}`, fn: () => quickAlert(p) },
     { label: `Create alert at ${t}…`, fn: () => openAlertDialog({ price: p }), key: 'Alt+A' },
+    ...(typeof practiceMenuItems === 'function' ? practiceMenuItems(p) : []),   // practice trading in bar replay
     'sep',
     { label: `Horizontal line at ${t}`, fn: () => drawings.addHline(p) },
     ...(navigator.clipboard ? [{ label: `Copy price ${t}`, fn: () => navigator.clipboard.writeText(t).then(() => toast(`Copied ${t}`), fail) }] : []),
@@ -5394,6 +9262,7 @@ function openCtx(cx, cy, price, beside = null) {
     { label: 'Go to date…', fn: goToDate, key: 'Alt+G' },
     { label: 'Compare symbol…', fn: cmpAsk },
     { label: 'Save picture', fn: savePicture, key: 'Alt+S' },
+    ...(typeof chartExport !== 'undefined' ? [chartExport.menuItem()] : []),
     ...postItems('Post chart to Discord…'),
     { label: S.barsOff ? 'Show price bars' : 'Hide price bars', fn: () => setBarsOff(!S.barsOff) },
     { label: S.cs.dataWin ? 'Hide data window' : 'Show data window', fn: () => { S.cs.dataWin = !S.cs.dataWin; csChanged('dataWin'); } },
@@ -5426,6 +9295,16 @@ function showKeys(on) {
 $('#keys-close').onclick = () => showKeys(false);
 $('#keys-dlg').onpointerdown = (e) => { if (e.target.id === 'keys-dlg') showKeys(false); };
 $('#keys-dlg').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape') showKeys(false); };
+{   // the indicator panes' keys (made here, so web/index.html stays as it is shared with the other work on main)
+  const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const row = (k, what) => { const d = el('div', ''); d.className = 'k'; d.append(el('kbd', k), el('span', what)); return d; };
+  $('#keys-dlg .al-body')?.append(el('h5', 'Indicator panes'),
+    row('Tab', "to an indicator pane's header: its eye, settings and ⋯ more"),
+    row('Shift+↑ / Shift+↓', 'move that pane up or down (past the price pane too)'),
+    row('Shift+↑ / Shift+↓', "on a study's row in the legend: move the price pane up or down"),
+    row('↑ ↓ in a menu', 'move between its items; Enter picks one, Esc closes it'),
+    row('Drag a separator', 'make a pane taller or shorter (kept with the chart)'));
+}
 // A mouse drag on the chart that goes clearly up or down, with Auto on: TradingView moves the chart and turns Auto off;
 // the library alone ignores it (it only pans prices with Auto off). Not a drag a drawing has; a sideways drag's wobble
 // doesn't count. A finger never turns Auto off: on a phone nearly every pan goes a little up or down (with Auto off a
@@ -5436,8 +9315,8 @@ $('#keys-dlg').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape')
   el.addEventListener('pointerdown', (e) => {
     g = null;
     if (!e.isPrimary || e.pointerType !== 'mouse' || e.button !== 0) return;   // a finger or pen: never (above)
-    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (x > r.width - PS().width() || y > chart.paneSize(0).height) return;   // the axes and the panes below have their own
+    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top - ppTop();
+    if (x > r.width - PS().width() || y < 0 || y > ppSize().height) return;   // the axes and the other panes have their own
     g = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, on: false };
   }, true);
   window.addEventListener('pointerdown', (e) => { if (g && e.pointerId !== g.id) g = null; }, true);   // a second finger
@@ -5459,7 +9338,7 @@ $('#keys-dlg').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape')
       Object.assign(g, { on: true, y: e.clientY, r });
       psUi();
     }
-    const k = (e.clientY - g.y) / chart.paneSize(0).height, { from, to } = g.r;
+    const k = (e.clientY - g.y) / ppSize().height, { from, to } = g.r;
     if (PS().options().mode === PSM.Logarithmic) {
       const d = (Math.log(to) - Math.log(from)) * k;
       psSetRange({ from: from * Math.exp(d), to: to * Math.exp(d) });
@@ -5471,8 +9350,8 @@ $('#keys-dlg').onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Escape')
 }
 // The mouse wheel over the price axis scales the prices (as TradingView); anywhere else the chart scrolls and zooms.
 $('#chart').addEventListener('wheel', (e) => {
-  const r = $('#chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-  if (x < r.width - PS().width() || y > chart.paneSize(0).height || PS().options().mode === PSM.Percentage) return;
+  const r = $('#chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top - ppTop();
+  if (x < r.width - PS().width() || y < 0 || y > ppSize().height || PS().options().mode === PSM.Percentage) return;
   const v = PS().getVisibleRange();
   if (!v) return;
   e.preventDefault();
@@ -5484,10 +9363,11 @@ $('#chart').addEventListener('wheel', (e) => {
   psUi();
 }, { capture: true, passive: false });
 $('#chart').addEventListener('contextmenu', (e) => {
-  const r = $('#chart').getBoundingClientRect(), y = e.clientY - r.top, x = e.clientX - r.left;
-  if (y < 0 || y > chart.paneSize(0).height) return;
+  const r = $('#chart').getBoundingClientRect(), y = e.clientY - r.top - ppTop(), x = e.clientX - r.left;
+  if (y < 0 || y > ppSize().height) return;
   if (drawings.letGo()) { e.preventDefault(); return; }   // a drawing selected or being made, or a tool picked: let go, as Esc
   if (S.placing) { setPlacing(false); e.preventDefault(); return; }   // '+ Alert' picked: the same
+  if (S.anchoring) { setAnchoring(false); e.preventDefault(); return; }   // + Tap a bar: the same
   if (x > r.width - PS().width()) { e.preventDefault(); openScaleCtx(e.clientX, e.clientY); return; }
   const price = candles.coordinateToPrice(y);
   if (price == null) return;
@@ -5515,7 +9395,7 @@ $('#chart').addEventListener('pointerdown', (e) => { plusTouch = e.pointerType !
 function alertPlus(p) {
   if (ctxBeside) {   // its menu open: the + and its price stay with it, and the crosshair stays held at them, also when
     // the pointer crosses the plot on its way to the menu, left of the +, or leaves the chart (the line comes back at once)
-    if (p.sourceEvent !== undefined || (S.plusXhair && (!p.point || p.paneIndex))) plusHoldNow();
+    if (p.sourceEvent !== undefined || (S.plusXhair && (!p.point || (p.paneIndex ?? 0) !== pp()))) plusHoldNow();
     else if (p.point) plusCheck(true);
     return;
   }
@@ -5525,32 +9405,33 @@ function alertPlus(p) {
     S.hoverPrice = Number($('#ax-plus').dataset.price);
     return;
   }
-  const y = p.point && !p.paneIndex ? p.point.y : null;
+  const y = p.point && (p.paneIndex ?? 0) === pp() ? p.point.y : null;   // (in the price pane: its own rows)
   S.hoverPrice = y != null ? candles.coordinateToPrice(y) : null;
   if (p.time != null) { S.hoverTime = p.time; plusBar = p.logical ?? null; }
   clearTimeout(plusHide);
   if (S.hoverPrice == null) {
-    if (p.point) plusOff();   // on a pane below: no + there, and its crosshair has its own label
+    if (p.point) plusOff();   // on another pane: no + there, and its crosshair has its own label
     else plusLater(plusTouch ? 3000 : 400);
     return;
   }
   plusAt(y, S.hoverPrice);
 }
-// The + and its tag at row y of the price pane (kept inside it at its top and bottom), for that price.
+// The + and its tag at row y of the price pane (kept inside it at its top and bottom; below the panes above it), for
+// that price.
 function plusAt(y, price) {
   const b = $('#ax-plus'), tag = $('#ax-plus-px'), text = px(snap(price)), o = chart.options();
   b.dataset.price = price;
   b.hidden = tag.hidden = false;
   if (tag.textContent !== text) tag.textContent = text;
-  const k = plusLook(tag, text, o), pane = chart.paneSize(0), bw = b.offsetWidth, bh = b.offsetHeight, half = Math.max(k.h, bh) / 2;
+  const k = plusLook(tag, text, o), pane = ppSize(), bw = b.offsetWidth, bh = b.offsetHeight, half = Math.max(k.h, bh) / 2, y0 = ppTop();
   const mid = Math.min(Math.max(y, half), pane.height - half), d = k.dpr;
   // the label's rows, as the library rounds them to device pixels; within the pane
   const top = Math.min(Math.max(Math.floor(Math.round(mid * d) - Math.floor(d / 2) + Math.max(1, Math.floor(d)) / 2 - k.h * d / 2) / d, 0), pane.height - k.h);
   // on the axis; wider than it (a narrow one): over the plot's edge, with the + left of it
   const left = Math.min(pane.width + chart.priceScale('left').width(), $('#chart').clientWidth - k.w);
-  Object.assign(tag.style, { left: `${left}px`, top: `${top}px`, width: `${k.w}px` });
+  Object.assign(tag.style, { left: `${left}px`, top: `${y0 + top}px`, width: `${k.w}px` });
   b.style.left = `${left - bw - 1}px`;
-  b.style.top = `${top + k.h / 2 - bh / 2}px`;
+  b.style.top = `${y0 + top + k.h / 2 - bh / 2}px`;
   plusY = y;
   plusSize = plusSizeNow();
   plusLabel(Math.abs(plusLineY(y, o) - (top + k.h / 2)) >= k.h);   // the chart's own label: not on the tag's row
@@ -5562,7 +9443,7 @@ function plusLineY(y, o) {
   const M = L.CrosshairMode, mode = o.crosshair.mode;
   if ((mode !== M.Magnet && mode !== M.MagnetOHLC) || plusBar == null) return y;
   let at = y, best = Infinity;
-  for (const s of chart.panes()[0].getSeries()) {
+  for (const s of chart.panes()[pp()].getSeries()) {
     const so = s.options();
     if (!so.visible || !['left', 'right', undefined].includes(so.priceScaleId)) continue;   // not on an overlay scale
     const v = s.dataByIndex(plusBar);
@@ -5574,7 +9455,7 @@ function plusLineY(y, o) {
   return at;
 }
 // The pane, the axes, the screen's pixels and the font the + was placed for (a change places it again).
-const plusSizeNow = () => { const p = chart.paneSize(0); return `${p.width} ${p.height} ${chart.priceScale('left').width()} ${devicePixelRatio} ${S.cs.fontSize}`; };
+const plusSizeNow = () => { const p = ppSize(); return `${p.width} ${p.height} ${ppTop()} ${chart.priceScale('left').width()} ${devicePixelRatio} ${S.cs.fontSize}`; };
 // The price scale moved under the + (a new high or low, the axis dragged or wheeled, replay playing): with the pointer
 // on the chart, the + or its tag, they stay (under it) and take the price that row has now; with its menu open, or in
 // the moment it stays after the pointer or a finger leaves, they keep their price (the menu's, the one picked) and go
@@ -5780,8 +9661,8 @@ function alLock(on) {   // the chart must not pan or scale under a dragged line
 function alHit(e) {
   const D = drawings.state;
   if (D.tool !== 'select' || D.creating || (D.measure && !D.measure.done) || S.placing || S.anchoring || S.replayPick) return null;
-  const r = $('#chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-  if (x < 0 || y < 0 || x > r.width || y > chart.paneSize(0).height) return null;
+  const r = $('#chart').getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top - ppTop();   // (the price pane's rows)
+  if (x < 0 || y < 0 || x > r.width || y > ppSize().height) return null;
   const tol = e.pointerType === 'mouse' ? 5 : 12;
   let best = null;
   for (const l of alertLevels()) {
@@ -5808,14 +9689,14 @@ window.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'mouse' && !e.buttons) $('#chart-wrap').classList.toggle('al-hover', !!alHit(e));
     return;
   }
-  const y = e.clientY - $('#chart').getBoundingClientRect().top, dx = Math.abs(e.clientX - alDrag.x0), dy = Math.abs(y - alDrag.y0);
+  const y = e.clientY - $('#chart').getBoundingClientRect().top - ppTop(), dx = Math.abs(e.clientX - alDrag.x0), dy = Math.abs(y - alDrag.y0);
   if (!alDrag.moved) {
     if (alDrag.touch && dx >= 3 && dx > dy) { alDrag = null; return; }   // sideways: the chart's pan, not the line's
     if (dy < 3) return;
     alLock(true);
   }
   alDrag.moved = true;
-  const p = candles.coordinateToPrice(Math.max(0, Math.min(chart.paneSize(0).height, y)));
+  const p = candles.coordinateToPrice(Math.max(0, Math.min(ppSize().height, y)));
   if (p != null) { alDrag.p = snap(p); alertPrim.update(); }
 }, true);
 window.addEventListener('pointerup', () => {
@@ -5829,7 +9710,7 @@ window.addEventListener('pointerup', () => {
   const old = g.a.params;
   g.a.params = { ...old, [g.key]: g.p };   // drawn at the new price until the server's list arrives
   alertPrim.update();
-  api('PATCH', `/api/alerts/${g.a.id}`, { [g.key]: g.p })
+  api('PATCH', `/api/alerts/${g.a.id}`, { [g.key]: g.p, ...(g.a.symbol === S.symbol && chartOwnIbkr() ? { ibkr: true } : {}) })
     .then(() => toast(`Alert moved to ${px(g.p)}`))
     .catch((err) => { g.a.params = old; alertPrim.update(); fail(err); });
 }, true);
@@ -5843,6 +9724,12 @@ function renderEvents() {
     const m = document.createElement('span');
     m.textContent = ev.message;
     li.append(t, m);
+    if (ev.note) {   // where it went and why (Interactive Brokers data: app notifications and private Discord), or why not
+      const n = document.createElement('small');
+      n.className = 'ev-note';
+      n.textContent = ev.note;
+      li.append(n);
+    }
     return li;
   }));
 }
@@ -5927,14 +9814,14 @@ sideSize();
   };
   window.addEventListener('resize', () => sideSize());
 }
-$('#side-toggle').onclick = () => { setSide($('main').classList.contains('side-off')); tapeSync(); if (tapeOpen()) tapeLoad(); if (journalOpen()) journalLoad(); };   // shown: fills heard while hidden
+$('#side-toggle').onclick = () => { setSide($('main').classList.contains('side-off')); tapeSync(); if (tapeOpen()) tapeLoad(); if (typeof journalLoad === 'function' && journalOpen()) journalLoad(); };   // shown: fills heard while hidden
 document.querySelectorAll('.tabs button[data-tab]').forEach((b) => {
   b.onclick = () => {
     document.querySelectorAll('.tabs button[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.id === `tab-${b.dataset.tab}`));
     setSide(true);
     pageUi();
-    if (typeof tapeSync === 'function') { tapeSync(); if (b.dataset.tab === 'tape') tapeLoad(); if (b.dataset.tab === 'journal') journalLoad(); }
+    if (typeof tapeSync === 'function') { tapeSync(); if (b.dataset.tab === 'tape') tapeLoad(); if (b.dataset.tab === 'journal' && typeof journalLoad === 'function') journalLoad(); }
     if (b.dataset.tab === 'calendar' && typeof calLoad === 'function') calLoad();
   };
 });
@@ -6211,6 +10098,7 @@ function replayStudies() {
   if (S.st.right !== 'off' && !replayRange) replayRange = setTimeout(() => { replayRange = 0; fetchRange(); }, 300);
   amtReplayAsk();
   replayLevels();
+  drawings.replayed?.();   // the range volume profiles that go on
 }
 // Daily levels in replay: the levels the chart had at the replay clock (the server's as_of: those kept for that day),
 // asked again every 15 minutes of replay and on a jump.
@@ -6242,7 +10130,7 @@ function shownCount(bars, at, kind, periodMs, days, after = null) {   // after: 
   while (i < bars.length && barEnd(bars, i, kind, periodMs, days, after) <= at) i++;
   return i;
 }
-S.replay = null;      // {at: the replay clock, data, idx: bars shown, kind, period, days, nextAt, endAt, playing, busy, hidden, req, empty}
+S.replay = null;      // {at: the replay clock, shownAt: the clock of the bars on the chart (at, once a start's or jump's are in), data, idx: bars shown, kind, period, days, nextAt, endAt, playing, busy, hidden, req, empty}
 S.replayPick = false; // waiting for a bar tap or a date
 let replaySpeed = Number(local.get('rpSpeed', '1')) || 1;
 
@@ -6257,6 +10145,7 @@ function replayUi() {
   $('#rp-play').title = r?.playing ? 'Pause (Space)' : 'Play (Space)';
   $('#rp-when').textContent = !r ? 'tap a bar, or:' : r.busy ? 'loading…' : r.idx ? `${ax.day.format(r.data[r.idx - 1].t)} ${ax.hm.format(r.data[r.idx - 1].t)}` : 'no bars yet';
   $('#chart-wrap').classList.toggle('picking', S.replayPick);
+  if (typeof practiceUi === 'function') practiceUi(r);   // practice trading (web/practice.js): the clock it is at
 }
 function replayPicking(on) {
   S.replayPick = on;
@@ -6268,6 +10157,7 @@ function replayPicking(on) {
   replayUi();
 }
 function replayStart(at) {
+  if (typeof practiceStart === 'function' && practiceStart(at)) return;   // a practice trade is open: it asks, then comes here again
   S.replayPick = false;
   S.liveKey = null;   // back from replay: the latest bars, not the view replay left
   if (!S.replay) {
@@ -6276,6 +10166,7 @@ function replayStart(at) {
     S.replay = { at, data: [], idx: 0, kind: 'time', period: 0, nextAt: null, endAt: null, playing: false, timer: 0, busy: false, hidden, req: 0, empty: 0, jumps: 0 };
     for (const k of Object.keys(hidden)) { S.st[k] = REPLAY_OFF[k]; studiesChanged(k); }
   }
+  S.replay.shownAt = null;   // the bars on the chart are of another clock until this one's are in; a load that fails leaves them there
   replayPause();
   S.replay.at = at;
   S.replay.jumps = ++replayJumps;   // the studies' answers for the old clock are not this one's
@@ -6295,6 +10186,7 @@ async function replayLoad() {
     r.idx = shownCount(d.bars, r.at, r.kind, r.period, r.days, d.end_at ?? d.next_at);
     r.loading = false;
     applyHistory({ kind: d.kind, bars: d.bars.slice(0, r.idx) });
+    r.shownAt = r.at;
     if (!r.idx) toast(d.bars.length ? 'No bars before that time: press ▶ or ⏭ to start at the first one' : 'No stored bars around that time on this chart');
   } catch (e) {
     if (S.replay === r) { fail(e); loadNote(e.message); }
@@ -6305,9 +10197,10 @@ async function replayLoad() {
 function replayStep() {
   const r = S.replay;
   if (!r || r.busy) return;
+  if (typeof practiceGate === 'function' && practiceGate(r)) return;   // practice trading: the last step's answer is out, or it asks at the close
   if (r.idx >= r.data.length) { replayMore(); return; }
   const i = r.idx++, end = barEnd(r.data, i, r.kind, r.period, r.days, r.endAt ?? r.nextAt);
-  r.at = Number.isFinite(end) ? end : r.nextAt ?? r.endAt ?? r.data[i].t + 1;   // endAt: at the present, the forming bar's open
+  r.at = r.shownAt = Number.isFinite(end) ? end : r.nextAt ?? r.endAt ?? r.data[i].t + 1;   // endAt: at the present, the forming bar's open
   applyBars({ bars: [r.data[i]] });
   replayStudies();
   replayUi();
@@ -6408,7 +10301,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---- chart controls: price-scale corner (auto, log, lock ratio), navigation, go to live, keys, quick switch,
 // bar countdown, session breaks, chart settings menu, screenshot and full screen ---------------------------------
-const PS = () => chart.priceScale('right');
+const PS = () => candles.priceScale();   // the price pane's (wherever the price pane is: pp())
 S.lock = null;   // locked price-to-bar ratio: price units per bar width, or null
 // As TradingView's corner: % (percent from the first bar in view) and log are each other's opposite; auto fits the
 // data in view, goes off when the axis is dragged and on again with "auto" or a double-click on the axis; the lock
@@ -6455,12 +10348,12 @@ $('#ps-log').onclick = () => setScaleMode(PS().options().mode === PSM.Logarithmi
 $('#ps-pct').onclick = () => setScaleMode(PS().options().mode === PSM.Percentage ? PSM.Normal : PSM.Percentage);
 // Lock price to bar ratio (TradingView): zooming in or out keeps the chart's proportions, so a 45° move stays 45°.
 function lockFromView() {
-  const r = PS().getVisibleRange(), h = chart.paneSize(0).height, bs = chart.timeScale().options().barSpacing;
+  const r = PS().getVisibleRange(), h = ppSize().height, bs = chart.timeScale().options().barSpacing;
   return r && h > 0 ? (r.to - r.from) / h * bs : null;
 }
 function applyLock(recenter) {
   if (!S.lock) return;
-  const h = chart.paneSize(0).height, bs = chart.timeScale().options().barSpacing, r = PS().getVisibleRange();
+  const h = ppSize().height, bs = chart.timeScale().options().barSpacing, r = PS().getVisibleRange();
   if (!r || h <= 0) return;
   let mid = (r.from + r.to) / 2;
   if (recenter) {   // new bars: centre on what is in view
@@ -6485,8 +10378,8 @@ function lockZoom(bs0, f) {   // also the time axis' one-finger zoom, locked or 
   el.addEventListener('pointerdown', (e) => {
     z = null;
     if (!S.lock || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (x < r.width - PS().width() || y > chart.paneSize(0).height) return;
+    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top - ppTop();
+    if (x < r.width - PS().width() || y < 0 || y > ppSize().height) return;
     z = { id: e.pointerId, y: e.clientY, bs: chart.timeScale().options().barSpacing };
   }, true);
   window.addEventListener('pointerdown', (e) => { if (z && e.pointerId !== z.id) z = null; }, true);
@@ -6506,7 +10399,7 @@ function lockZoom(bs0, f) {   // also the time axis' one-finger zoom, locked or 
   el.addEventListener('pointerdown', (e) => {
     z = null;
     if (e.pointerType === 'mouse' || !e.isPrimary) return;
-    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, h = chart.paneSize(0).height;
+    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, h = ppSize().height;
     let below = 0;   // the time axis sits under the last pane
     for (let i = 0; i < chart.panes().length; i++) below += chart.paneSize(i).height;
     if (x > r.width - PS().width() || y < below || y > below + chart.timeScale().height() + 6 || h <= 0) return;
@@ -6659,15 +10552,17 @@ function goLiveUi() {
 // goes straight to its place.
 const goLive = () => { const ts = chart.timeScale(); if (S.cs.rightUnit === 'pct') ts.scrollToPosition(ts.options().rightOffset, false); else ts.scrollToRealTime(); };
 $('#go-live').onclick = goLive;
-// Floating controls follow the price pane (indicator panes below it and the axis widths change).
+// Floating controls follow the price pane (indicator panes above and below it and the axis widths change): the legend
+// at its top (--pp-top), the time controls at its bottom.
 function layoutControls() {
-  const w = chart.priceScale('right').width(), th = chart.timeScale().height(), h0 = chart.paneSize(0).height, W = $('#chart').clientWidth;
+  const w = chart.priceScale('right').width(), th = chart.timeScale().height(), h0 = ppSize().height, W = $('#chart').clientWidth, y0 = ppTop();
   Object.assign($('#ps-ctl').style, { minWidth: `${w}px`, height: `${th}px` });   // wider than the axis: over the time axis' end
-  Object.assign($('#nav').style, { left: `${(W - w) / 2}px`, top: `${h0 - 40}px` });
-  Object.assign($('#go-live').style, { right: `${w + 8}px`, top: `${h0 - 40}px` });
+  Object.assign($('#nav').style, { left: `${(W - w) / 2}px`, top: `${y0 + h0 - 40}px` });
+  Object.assign($('#go-live').style, { right: `${w + 8}px`, top: `${y0 + h0 - 40}px` });
+  if ($('#chart-wrap').style.getPropertyValue('--pp-top') !== `${y0}px`) $('#chart-wrap').style.setProperty('--pp-top', `${y0}px`);
   placeAmtDash();
 }
-new ResizeObserver(layoutControls).observe($('#chart'));
+new ResizeObserver(() => { layoutControls(); if (S.paneFold?.length) indPaneSizes(); }).observe($('#chart'));   // (a collapsed pane: its header's height)
 setInterval(() => { layoutControls(); psUi(); }, 1000);   // pane dividers dragged, axis widths changed
 
 // Keys (not while typing): arrows scroll and zoom, Home/End, Alt+R; letters and digits open the quick switch.
@@ -6763,9 +10658,9 @@ function dayHalts(day) {
   const v = S.holidays?.[day]?.halt, g = S.instruments[S.symbol]?.calendar || 'equity';
   return !!(v && typeof v === 'object' ? v[g] || v.default : v);
 }
-function barCloseMs(b) {
-  const cal = /^(\d+)([DWM])$/.exec(S.spec);
-  if (cal && S.spec !== '1D') {   // the close of its last day: the Nth Monday-Friday day (closed ones count, as the
+function barCloseMs(b, spec = S.spec) {   // spec: another timeframe's bar on this chart's session (a copy's, ta.js IndHtf)
+  const cal = /^(\d+)([DWM])$/.exec(spec);
+  if (cal && spec !== '1D') {   // the close of its last day: the Nth Monday-Friday day (closed ones count, as the
     // server groups them), the week's Friday or the month's last, back to one whose session is this bar's
     const n = Number(cal[1]), d = new Date(`${sessionDay(b.t)}T12:00:00Z`), iso = () => d.toISOString().slice(0, 10);
     const trades = () => d.getUTCDay() % 6 && dayCloseCt(iso()) != null && !dayHalts(iso());
@@ -6776,7 +10671,7 @@ function barCloseMs(b) {
     return ctInputToMs(`${iso()}T${dayCloseCt(iso()) || '16:00'}`);
   }
   const close = ctInputToMs(`${sessionDay(b.t)}T${dayCloseCt(sessionDay(b.t)) || '16:00'}`);
-  return S.spec === '1D' ? close : Math.min(b.t + specSeconds(S.spec) * 1000, close);
+  return spec === '1D' ? close : Math.min(b.t + specSeconds(spec) * 1000, close);
 }
 const countdown = {
   p: null,
@@ -6788,7 +10683,7 @@ const countdown = {
     if (!this.p || !S.cs.countdown || !b || !isTime() || S.replay || S.ext) return [];
     const left = barCloseMs(b) - Date.now(), y = this.p.series.priceToCoordinate(b.c);
     if (!(left > 0) || y == null) return [];
-    return [{ coordinate: () => y + 18, text: () => fmtLeft(left), textColor: () => '#ffffff', backColor: () => (b.c >= b.o ? C.up : C.down), visible: () => true }];
+    return [{ coordinate: () => y + 18, text: () => fmtLeft(left), textColor: () => '#ffffff', backColor: () => S.tagOld || (b.c >= b.o ? C.up : C.down), visible: () => true }];
   },
   update() { if (this.p) this.p.requestUpdate(); },
 };
@@ -6906,7 +10801,7 @@ document.querySelectorAll('#cs-theme button').forEach((b) => {
 document.querySelectorAll('#cs-rth button').forEach((b) => { b.onclick = () => setRth(b.dataset.v === 'rth'); });
 $('#st-cs').onclick = () => openCs(true);
 // The symbol and timeframe, big and faint in the middle of the chart, as TradingView's watermark.
-const watermark = L.createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [] });
+const watermark = L.createTextWatermark(chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines: [] });   // (the price pane's: it goes with it)
 function watermarkLayout() {
   const on = S.cs.watermark && !!S.symbol;
   if (!on) { watermark.applyOptions({ visible: false, lines: [] }); return; }   // no layout read (a reflow) when off
@@ -6949,7 +10844,7 @@ document.addEventListener('pointerdown', (e) => { if (!$('#cs-menu').hidden && !
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openCs(false); });
 
 // Screenshot: the chart with a title line (symbol, bar type, time, the legend), saved as a PNG.
-// A picture of the chart: the legend and time above it, the logo and "Powered by Tatanka Charts" on the right (Branding).
+// A picture of the chart: the legend's first line and the time above it, the logo and "Powered by Tatanka Charts" on the right (Branding).
 // With the panes' top layer (drawings, alert lines, fills, big trades and the studies in front of the bars), without the
 // crosshair.
 function chartImage() {
@@ -6958,6 +10853,29 @@ function chartImage() {
   const ctx = out.getContext('2d');
   ctx.fillStyle = css('--bg'); ctx.fillRect(0, 0, out.width, out.height);
   ctx.drawImage(shot, 0, pad);
+  // each indicator pane's headers, where they are on screen (not in the chart's canvas: paneHds, several in a pane one
+  // under the other); a hidden one dimmed, none from a pane too short to show it (another maximized). Not the price
+  // pane's study names in the legend (AMT Toolkit, Level Lines...): the screen keeps them, a saved or posted picture
+  // leaves them out
+  const rows = document.querySelectorAll?.('#pane-hds .pane-hd') || [];
+  if (rows.length) {
+    const at = $('#chart').getBoundingClientRect(), k = shot.width / (at.width || shot.width);
+    ctx.textBaseline = 'top';
+    for (const row of rows) {
+      const r = row.getBoundingClientRect(), t = row.querySelector('.lg-t'), hd = row.classList.contains('pane-hd');
+      if (row.hidden || !t || !r.width || !r.height || r.bottom <= at.top) continue;
+      ctx.font = `${(hd ? 11 : 12) * k}px ${css('--font')}`;
+      ctx.globalAlpha = row.classList.contains('off') ? 0.45 : 1;
+      const parts = t.children.length ? [...t.children].map((sp) => [sp.textContent, sp.style.color]) : [[t.textContent, t.style.color]];
+      let x = (r.left - at.left + 4) * k;
+      for (const [text, color] of parts) {
+        ctx.fillStyle = color || css('--fg-dim');
+        ctx.fillText(text, x, pad + (r.top - at.top + 3) * k);
+        x += ctx.measureText(text).width + (hd ? 8 * k : 0);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
   ctx.fillStyle = css('--fg'); ctx.font = '13px ' + css('--font');
   ctx.textBaseline = 'middle';
   ctx.fillText(`${$('#legend').textContent}   ${ax.full.format(Date.now())} ${zs(Date.now())}`, 8, pad / 2);
@@ -6982,23 +10900,62 @@ function savePicture() {
 }
 // Post to Discord: the picture and a caption to a channel set in Connections > Discord: chart posts (the server
 // holds the webhooks; the browser never sees them). More than one channel: the menu has one item each.
-let shareChannels = [];
-async function shareLoad() { try { shareChannels = (await api('GET', '/api/share/channels')).channels; } catch { /* the next connections change */ } }
-const postItems = (label = 'Post to Discord…') => (shareChannels.length > 1
-  ? shareChannels.map((ch) => ({ label: `Post to ${ch.name}…`, fn: () => postDiscord(ch) }))
-  : [{ label, fn: () => postDiscord(shareChannels[0]) }]);
+// Interactive Brokers data goes only to your own devices and the Discord channels you mark private: a chart of it (its
+// bars, its volume profiles drawn from IBKR's history, a future fed by IBKR's futures feed, a line compared on it) posts
+// to the chart-post channels ticked "Private channel" only, each item naming its channel with a note under them; with none,
+// the item is off with why under it. The server refuses another channel too.
+let shareChannels = [], shareIbkr = new Set();
+let shareOff = 'Off on this chart: Interactive Brokers data goes only to the Discord channels you mark private (Connections > Discord: chart posts, Private channel), and none is.';
+let shareNote = 'Interactive Brokers data on this chart: only to the channels you marked private.';
+async function shareLoad() {
+  try {
+    const d = await api('GET', '/api/share/channels');
+    shareChannels = d.channels;
+    shareIbkr = new Set(d.ibkr_futures || []);
+    if (d.ibkr_off) shareOff = d.ibkr_off;
+    if (d.ibkr_note) shareNote = d.ibkr_note;
+  } catch { /* the next connections change */ }
+}
+// Whether this chart's own bars, or the volume profiles it draws, are Interactive Brokers data: a price alert set or moved
+// on it says so (the server keeps it so, ibkr_rule.py); and whether the chart shows any, a compared line's too (Post to
+// Discord). A stock whose profiles could come from IBKR's history counts only while one is drawn; a range volume profile
+// says itself what it was counted from: one from IBKR's bars stays IBKR's after the chart's source is another.
+const chartOwnIbkr = () => (S.ext ? !!S.ext.ibkr || (extMinutes() && vpKeys().some((k) => S.st[k])) || (typeof drawings !== 'undefined' && !!drawings.ibkr?.())
+  : shareIbkr.has(S.symbol));
+function chartIbkr() {
+  return chartOwnIbkr() || cmpLines.some((c) => c.ibkr || shareIbkr.has(c.sym));
+}
+function postNote(text) {
+  const n = document.createElement('p');
+  n.className = 'ctx-note';
+  n.textContent = text;
+  return n;
+}
+const postItems = (label = 'Post to Discord…') => {
+  if (chartIbkr()) {   // the private channels only, each by its name (where it would post), or off and why
+    const mine = shareChannels.filter((ch) => ch.private);
+    return mine.length ? [...mine.map((ch) => ({ label: `Post to ${ch.name}…`, fn: () => postDiscord(ch) })), postNote(shareNote)]
+      : [{ label, disabled: true, fn: () => {} }, postNote(shareOff)];
+  }
+  return shareChannels.length > 1
+    ? shareChannels.map((ch) => ({ label: `Post to ${ch.name}…`, fn: () => postDiscord(ch) }))
+    : [{ label, fn: () => postDiscord(shareChannels[0]) }];
+};
 async function postDiscord(ch) {
+  if (chartIbkr() && !ch?.private) { toast(shareOff); return; }
   const img = chartImage().toDataURL('image/png');   // taken now, before the caption box covers anything
-  const caption = await ask({ title: `Post chart to ${shareChannels.length > 1 && ch ? ch.name : 'Discord'}`, ok: 'Post', placeholder: 'Caption (optional)',
+  const caption = await ask({ title: `Post chart to ${(shareChannels.length > 1 || chartIbkr()) && ch ? ch.name : 'Discord'}`, ok: 'Post', placeholder: 'Caption (optional)',
     value: `${$('#legend').textContent} · ${ax.md.format(Date.now())} ${zs(Date.now())}`, maxLength: 1800, optional: true });   // the server's caption
   if (caption == null) return;
   toast('Posting…');
-  try { await api('POST', '/api/share/discord', { caption, image: img, channel: ch?.id || 'discord_charts' }); toast(`Posted to ${ch?.name || 'Discord'}`); } catch (e) { fail(e); }
+  const symbols = [S.symbol, ...cmpLines.map((c) => c.sym)].slice(0, 12);   // the server checks each for IBKR's data too
+  try { await api('POST', '/api/share/discord', { caption, image: img, channel: ch?.id || 'discord_charts', symbols, ibkr: chartIbkr() }); toast(`Posted to ${ch?.name || 'Discord'}`); } catch (e) { fail(e); }
 }
 $('#shot-btn').onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.left, r.bottom + 4, [
     { label: 'Save picture', fn: savePicture, key: 'Alt+S' },
+    ...(typeof chartExport !== 'undefined' ? [chartExport.menuItem()] : []),
     ...postItems(),
   ]);
 };
@@ -7074,6 +11031,8 @@ function subscribe() {
     send({ op: 'sub', id: S.subId, symbol: S.symbol, spec: S.spec, rth: S.rth });
   }
   if (drawings.state.loadedFor !== S.symbol) drawings.load();
+  drawings.barsChanged?.();   // its range volume profiles asked for again: new history, a gap fill, ETH/RTH, replay on or off
+  if (typeof rollShift !== 'undefined' && !S.ext) rollShift.check(S.symbol);   // a future rolled since its lines were drawn: the card offering to move them (rollshift.js)
   tapeSymbol();
   amtRequest();
   tpoRequest(true);
@@ -7087,6 +11046,7 @@ function subscribe() {
 }
 
 function onMessage(m) {
+  try { if (typeof feedLight !== 'undefined') feedLight.message(m); } catch (e) { console.error('feedlight.js', e); }   // its beat, and whether trades arrive
   switch (m.type) {
     case 'hello':
       versionCheck(m);
@@ -7101,12 +11061,14 @@ function onMessage(m) {
       tabSync();
       buildHeader(); renderAlerts(); renderEvents(); onSymbolChanged();
       Promise.all([loadAmtServer(), loadGapAlerts()]).then(moveSharedOut);
+      S.tpoAlerts = m.tpo_alerts || {};   // each symbol's TPO prior POC alert (an older server's hello has none): its box
+      if (typeof renderTpoInfo === 'function') renderTpoInfo();   // and line as they are now (a test that runs this handler alone has none)
       loadInd();
       drawings.state.loadedFor = null;   // reconnected: reload, edits may have been missed
       if (workspaces && !workspaces.started) { workspaces.started = true; workspaces.start(); }
       else if (workspaces) workspaces.recheck();   // reconnected: a workspace saved meanwhile was not heard
       tapeWant = '';   // a new connection: ask again
-      if (journalOpen() && !$('#jr-sym').checked) journalLoad();   // reconnected: fills made meanwhile were not heard (this symbol only: subscribe() asks)
+      if (typeof journalLoad === 'function' && journalOpen() && !$('#jr-sym').checked) journalLoad();   // reconnected: fills made meanwhile were not heard (this symbol only: subscribe() asks)
       if (S.st.econ || calOpen()) calLoad();
       tplLoad();
       shareLoad();
@@ -7116,6 +11078,7 @@ function onMessage(m) {
       notifyStatus(m.notify);
       pushHello();
       subscribe();
+      if (typeof heads !== 'undefined') heads.reload();   // headlines.js: nothing was heard while disconnected
       break;
     case 'update': updateNote(m); break;
     case 'instruments': {   // a future added (here, on another device, or in Connections): live without a reload
@@ -7130,13 +11093,14 @@ function onMessage(m) {
       break;
     }
     case 'history':
+      if (htfHistory(m) || orHistory(m)) break;   // (before the compare lines': they take every id over theirs)
       if (cmpHistory(m)) break;
       if (m.id !== S.subId) break;
       if (!S.viewWant && S.liveKey === viewKey()) S.viewWant = viewSnap();   // the same bars again (a reconnect, a gap fill)
       applyHistory(m);
       S.liveKey = viewKey();
       break;
-    case 'bars': if (m.id === S.subId) applyBars(m); else cmpBars(m); break;
+    case 'bars': if (m.id === S.subId) applyBars(m); else if (!htfBars(m) && !orBars(m)) cmpBars(m); break;
     case 'amt': if (m.id === S.subId) { if (S.st.amt) amtMerge(m); amtAnswered(); } break;
     case 'amt_reset': if (m.id === S.subId) { amtSent = 'reset'; loadAmtServer(); } break;   // the starting settings changed: asked again with them
     case 'amt_settings':   // the starting settings, a symbol's alert settings or its alert switch changed (here, on another chart or device)
@@ -7145,6 +11109,11 @@ function onMessage(m) {
       renderAmtMenu();
       amtFollow();   // a chart on its own settings: they sit on its symbol's starting ones
       indDlg.refresh();
+      break;
+    case 'tpo_alerts':   // a symbol's TPO prior POC alert switched, or the POC it watches moved on (each symbol's)
+      tpoAlertsHeard += 1;
+      S.tpoAlerts = m.alerts || {};
+      renderTpoInfo();
       break;
     case 'gap_alerts':   // a symbol's gap alerts or its alert switches changed (each symbol's, so an ES chart shows ES's)
       gapAlertsPut += 1;   // a GET out meanwhile answers with them from before: asked again
@@ -7157,19 +11126,20 @@ function onMessage(m) {
       if (m.symbol === S.symbol && (S.older?.fetching || S.older?.waiting)) { if (S.older.waiting) Object.assign(S.older, { more: true, waiting: false, toldEnd: false }); olderAgain(); }
       cmpLines.filter((c) => c.sym === m.symbol).forEach(cmpOlder);
       break;
-    case 'reload': if (m.id === S.subId && !S.replay) { toast(`${S.symbol}: history filled in from NinjaTrader`); subscribe(); } else cmpReload(m.id); break;
+    case 'reload': if (m.id === S.subId && !S.replay) { toast(`${S.symbol}: history filled in from NinjaTrader`); subscribe(); } else if (!htfReload(m.id) && !orReload(m.id)) cmpReload(m.id); break;
     case 'quotes': m.quotes.forEach((q) => { S.quotes[q.s] = q; }); watch.onQuotes(m.quotes); extQuote(m.quotes); header(); break;
     case 'watchlists': watch.setDoc(m.watchlists); break;
     case 'only_futures': S.onlyFutures = new Set(m.only_futures); break;   // the listings came in: a bare ZB charts as ZB1!
-    case 'levels': if (m.levels) S.levels[m.symbol] = m.levels; else delete S.levels[m.symbol]; if (m.symbol === S.symbol) { drawLevels(); loadPlanLevels(); } break;
+    case 'levels': if (m.levels) S.levels[m.symbol] = m.levels; else delete S.levels[m.symbol]; if (m.symbol === S.symbol) { drawLevels(); loadPlanLevels(); } ixLevelsMsg(m.symbol); break;
     case 'alerts': S.alerts = m.alerts; renderAlerts(); drawings.update(); break;
     case 'drawing': case 'drawing_deleted': drawings.onMessage(m); break;
+    case 'roll_shift': if (typeof rollShift !== 'undefined') rollShift.onMessage(m); break;   // a roll recorded, its spread found, or its lines moved (rollshift.js)
     case 'ifthen':   // a block saved on another device (also while ifRequest's answer is on its way)
       if ($('#al-src').value === 'ifthen' && !$('#al-dlg').hidden && dlg.sym === m.symbol) { dlg.ifBlock = m.rows; ifDlgRender(); }   // an open alert dialog's rows
       if (m.symbol === S.symbol) {
         ifHeard += 1;
         S.ifData = { ...(S.ifData || {}), rows: m.rows, updated: m.updated };
-        S.ifRows = biasParse(m.rows);
+        ifTake();
         amtLayout();
         ifPrim.update();
         renderPlanIf(false);
@@ -7186,6 +11156,11 @@ function onMessage(m) {
       break;
     case 'indicators_left': S.ind.left = m.left; indCache(); renderLlLeft(); break;   // dismissed on another device
     case 'amt_levels': if (m.symbol === S.symbol) { S.lvStatus = m.status; renderPlanLevels(false); } break;
+    case 'alert_sent': {   // where an alert went, once it has (an alert on Interactive Brokers data: its note)
+      const ev = S.events.find((e) => (m.id != null ? e.id === m.id : e.ts === m.ts));
+      if (ev) { Object.assign(ev, { delivered: m.delivered, note: m.note }); renderEvents(); }
+      break;
+    }
     case 'alert':
       S.events.unshift(m.event); renderEvents();
       if (TK_CELL !== null) break;   // the page around the charts announces it once
@@ -7196,13 +11171,16 @@ function onMessage(m) {
       chime(alertSound(m.event));
       break;
     case 'workspaces': if (workspaces) workspaces.heard(m); break;
+    case 'journal': if (typeof journalHeard === 'function') journalHeard(m); break;   // tags, notes, settings or practice trades changed (journal.js)
     case 'calendar': if (calOpen() || S.st.econ || newsOn()) calLoad(); break;
+    case 'headlines': if (typeof heads !== 'undefined') heads.onMessage(m); break;   // headlines.js
     case 'templates': tplLoad(); break;
     case 'branding': applyBrand(m.branding); break;
     case 'connections': notifyStatus(m.notify); shareLoad(); if (!$('#cn-dlg').hidden) cnPoll(); break;
     case 'trades': onTrades(m); break;
     case 'fill': onFill(m); break;
     case 'error':
+      if (m.op === 'sub' && htfError(m)) break;   // a higher timeframe's bars: said in its copies' legend
       if (m.op === 'sub' && m.id === S.subId) { splashSay(`The chart didn't load: ${m.message}`, true); loadNote(m.message); }
       if (m.op === 'amt' && m.id === S.subId) amtAnswered();
       toast(m.message);
@@ -7223,6 +11201,7 @@ function audioCtx() {   // browsers let a page play sound only after a click or 
 }
 document.addEventListener('pointerdown', () => { if (soundOn()) audioCtx(); }, { capture: true, passive: true });
 function alertSound(ev) {
+  if (ev.kind === 'headline') return 'news';   // a word alert on the headlines
   if (ev.alert_id == null) return / impact\)/.test(ev.message || '') ? 'news' : 'level';   // the calendar's warnings; AMT, gaps
   const a = S.alerts.find((x) => x.id === ev.alert_id);
   return !a || a.kind === 'price' || a.kind === 'line' ? 'price' : 'level';
@@ -7250,7 +11229,11 @@ $('#snd-vol').onchange = (e) => { local.set('sndVol', e.target.value); chime('pr
 let sndDemo = 0;
 $('#snd-test').onclick = () => { chime(['price', 'level', 'news'][sndDemo++ % 3], true); };
 
-function setConn(ok) { const d = $('#conn'); d.classList.toggle('ok', ok); $('#conn-btn').title = `${ok ? 'Live' : 'Disconnected'} · Connections: data feeds, keys, alert channels`; }
+function setConn(ok) {   // the page's own connection; the dot is feedlight.js's (its trouble: green or red as before it)
+  try { if (typeof feedLight !== 'undefined') { feedLight.link(ok); return; } } catch (e) { console.error('feedlight.js', e); }
+  $('#conn').classList.toggle('ok', ok);
+  $('#conn-btn').title = `${ok ? 'Connected to the server' : 'Not connected to the server'} · Connections: data feeds, keys, alert channels`;
+}
 function notifyStatus(ch) {
   const names = { app: 'app notifications', discord: 'Discord', ntfy: 'ntfy' };
   $('#notify-status').textContent = ch.length ? `Alerts go to: ${ch.map((c) => names[c] || c).join(', ')}` : 'No alert channels set: alerts show here only.';
@@ -7347,7 +11330,8 @@ function cnDraft(c, another = false) {   // a new card at the top of its list: f
   if (!sec) return;
   sec.open = true;
   const item = another ? { ...c, id: '', title: c.multi, name: '', extra: true, listed: false, state: 'off', status: 'New',
-    fields: c.fields.filter((f) => f.key !== 'enabled').map((f) => ({ ...f, set: false, saved: false, env: false, source: '' })) } : c;
+    fields: c.fields.filter((f) => f.key !== 'enabled').map((f) => ({ ...f, set: false, saved: false, env: false, source: '',
+      ...(f.type === 'bool' ? { value: false } : {}) })) } : c;   // a new channel's Private channel tick starts off
   const card = cnCard(item, true);
   sec.querySelector('.cn-sec-body > p.cn-about')?.remove();
   sec.querySelector('.cn-sec-body').prepend(card);
@@ -7390,12 +11374,15 @@ function cnCard(c, draft = false) {
   if (c.branding) { card.append(brandingPart(c)); return card; }
   if (c.instruments) { card.append(instrumentsPart(c)); return card; }
   if (c.symbol_list) { card.append(symbolsPart(c)); return card; }
+  if (c.jigsaw && typeof jigsawPart === 'function') { card.append(jigsawPart(c, card, draft)); return card; }
   const inputs = {};
   for (const f of fields) {
     let input;
     const extra = [];
     if (f.type === 'choice') {
       input = cnEl('select', {}, ...f.options.map(([v, label]) => cnEl('option', { value: String(v), textContent: label, selected: v === f.value })));
+    } else if (f.type === 'bool') {   // a tick (a Discord channel's "Private channel: only you can see it")
+      input = cnEl('input', { type: 'checkbox', checked: !!f.value });
     } else if (f.type === 'secret') {
       const where = f.source === 'app' ? 'saved here' : f.source === '.env' ? 'from .env' : '';
       input = cnEl('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: f.set ? `set (${where}) · paste to replace` : 'not set' });
@@ -7410,14 +11397,16 @@ function cnCard(c, draft = false) {
     }
     input.setAttribute('aria-label', `${c.title} ${f.label}`);
     inputs[f.key] = { f, input };
-    card.append(cnEl('label', { className: 'cn-fld' }, cnEl('span', { textContent: f.label }),
-      cnEl('span', { className: 'cn-in' }, input, ...extra),
+    const tick = f.type === 'bool';   // its words beside the box, in the value's column
+    card.append(cnEl('label', { className: `cn-fld${tick ? ' cn-tick' : ''}` }, cnEl('span', { textContent: tick ? '' : f.label }),
+      cnEl('span', { className: 'cn-in' }, input, ...(tick ? [cnEl('span', { textContent: f.label })] : []), ...extra),
       f.note ? cnEl('small', { textContent: f.note }) : null));
   }
   const msg = cnEl('span', { className: 'cn-msg' });
   const changed = () => {   // what was typed or picked, as the server takes it
     const out = {};
     for (const [k, { f, input }] of Object.entries(inputs)) {
+      if (f.type === 'bool') { if (draft || input.checked !== !!f.value) out[k] = input.checked; continue; }
       const v = input.value.trim();
       if (f.type === 'secret') { if (v) out[k] = v; continue; }
       const val = f.type === 'int' ? Number(v) : f.type === 'choice' ? (typeof f.value === 'number' ? Number(v) : v) : v;
@@ -8175,8 +12164,14 @@ async function tplLoad() {
   renderChartTpl?.();
   indDlg.templatesChanged?.();
 }
+// The session bar i is in on this chart's hours, for a range volume profile (drawtools.js): its trade date, when it ends
+// (a holiday's halt or early close; an RTH chart's: the regular close), and a future's regular hours that day.
+function barSession(i) {
+  const b = S.bars[i], day = sessionDay(b.t), r = !S.ext && inst().rth;
+  return { day, end: S.ext ? extClose(b, '1D') : barCloseMs(b, '1D'), rth: r ? [orWinStart(day, 'rth', r), orEnds(day, r).rth] : null };
+}
 const drawings = createDrawings({
-  chart, series: candles, el: $('#chart'), bars: () => S.bars, symbol: () => S.symbol, api, toast, ask, menu: showMenu,
+  chart, series: candles, el: $('#chart'), pane: () => ({ i: pp(), top: ppTop() }), bars: () => S.bars, symbol: () => S.symbol, api, toast, ask, menu: showMenu,
   periodMs: () => (isTime() ? specSeconds(S.spec) * 1000 : 0), tick: () => inst().tick_size, hoverPrice: () => S.hoverPrice,
   // CME's hours and holidays, which a future's intraday ETH bars follow (and so the server's trend-line alerts)
   market: () => (isTime() && !calSpec() && !S.ext && S.instruments[S.symbol] && !(S.rth && inst().rth)
@@ -8190,6 +12185,12 @@ const drawings = createDrawings({
   fmt: (p) => px(Math.round(p / inst().tick_size) * inst().tick_size),
   alerts: () => S.alerts.filter((a) => a.symbol === S.symbol),
   canAlert: () => !S.ext,   // alerts run on live trades
+  // for the range volume profile (drawtools.js): when a bar and its session end, what the chart is, and the Periodic
+  // Volume Profile's settings (the first range drawn takes its rows and value area)
+  session: barSession, barClose: (i) => (!isTime() ? barSession(i).end : S.ext ? extClose(S.bars[i], S.spec) : barCloseMs(S.bars[i])),
+  view: () => ({ rth: S.rth || (!!S.ext && calSpec()), replay: S.replay && { at: S.replay.at, jumps: S.replay.jumps, rid: REPLAY_RID }, ext: !!S.ext, minutes: extMinutes(),
+    spec: S.spec, cal: calSpec(), time: isTime(), volume: S.bars.some((b) => b.v > 0) }),
+  profileSet: () => S.vpSet?.pvp, alertAt: (price) => openAlertDialog({ price }),
   templates,
   ui: { bar: $('#draw-bar'), edit: $('#draw-edit'), paste: $('#draw-paste'), tree: $('#draw-tree') },
 });
@@ -8579,12 +12580,17 @@ function tapeSymbol() {
   if (tapeOpen()) tapeLoad();
 }
 
-// ---- your NinjaTrader fills (read by the add-on; this app places no orders): markers and finished trades on the
-// chart, and the Journal tab ------------------------------------------------------------------------------------------
+// ---- your fills (NinjaTrader's from the add-on, Jigsaw's from its logs; this app places no orders): markers and
+// finished trades on the chart, and the Journal tab -------------------------------------------------------------------
 S.fills = [];
 S.fillTrades = [];
 S.fillsFor = '';   // the symbol, account and first bar they are for; S.fillsOpen: the oldest open trade's entry (or null)
 const fillAcct = () => local.get('fillAcct', '');
+// A micro's fills on its full-size contract's chart too (MES on ES: the same prices), unless that is off (Your fills)
+const fillSyms = () => [S.symbol, ...(local.get('fillMicros', '1') === '1' ? Object.entries(S.ind?.share?.lines || {}).filter(([, full]) => full === S.symbol).map(([m]) => m) : [])];
+// The chart a trade is shown on: its own symbol's, or its full-size contract's where that one is open with the micros on,
+// or where its own is not charted here
+const tradeChart = (sym) => { const full = S.ind?.share?.lines?.[sym]; return full && S.instruments[full] && (!S.instruments[sym] || (S.symbol === full && fillSyms().includes(sym))) ? full : sym; };
 const money = (v) => `${v < 0 ? '−' : v > 0 ? '+' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // The next ask (fillWant): everything since the chart's first bar (null), or only what new fills from that time on
 // change (a new fill); undefined: none waiting. One at a time: what comes meanwhile is asked once that one is in.
@@ -8595,9 +12601,11 @@ function fillsSchedule(ms = 400, since = null) {
   fillTimer = setTimeout(fillsFetch, ms);
 }
 // Where fills from `ts` on can change the trades: back past every trade still open or closed since, to where every
-// position was flat. The fills and trades before it stay as they are.
+// position was flat. The fills and trades before it stay as they are. (One of Jigsaw's up to 5 s before goes when it is
+// NinjaTrader's too: the two clocks differ, jigsaw_log.LINK_MS.)
 function fillsFrom(ts) {
   let from = Math.min(ts, S.fillsOpen ?? Infinity);
+  for (const f of S.fills) if (f.exec_id?.startsWith('jig:') && f.ts < from && f.ts >= ts - 5000) from = f.ts;
   for (let i = S.fillTrades.length - 1; i >= 0; i--) {   // by entry, newest first: one pass goes back far enough
     const t = S.fillTrades[i];
     if (t.entry_ts < from && t.exit_ts >= from) from = t.entry_ts;
@@ -8609,22 +12617,25 @@ async function fillsFetch() {
   const want = fillWant;
   fillWant = undefined;
   if (!S.st.fills || TK_MULTI || !S.bars.length || S.ext) { S.fills = []; S.fillTrades = []; S.fillsFor = ''; fillPrim.update(); return; }
-  const sym = S.symbol, first = S.bars[0].t, acct = fillAcct(), key = `${sym} ${acct} ${first}`;
+  const keyNow = () => `${fillSyms()} ${fillAcct()} ${S.bars[0]?.t}`;
+  const sym = S.symbol, syms = fillSyms(), first = S.bars[0].t, acct = fillAcct(), key = keyNow();
   const from = want != null && S.fillsFor === key ? Math.max(fillsFrom(want), first) : first, part = from > first;
-  const q = `start=${from}&end=${Date.now() + 60_000}&symbol=${sym}${acct ? `&account=${encodeURIComponent(acct)}` : ''}`;
+  const q = (s) => `start=${from}&end=${Date.now() + 60_000}&symbol=${s}${acct ? `&account=${encodeURIComponent(acct)}` : ''}${s === sym ? '' : `&on=${sym}`}`;   // on: another contract month's are marked off
   fillBusy = true;
   try {   // the chart's lines need no MAE or MFE
-    const [f, j] = await Promise.all([api('GET', `/api/fills?${q}`), api('GET', `/api/journal?${q}&excursions=false${part ? '&flat=true' : ''}`)]);
-    if (key !== `${S.symbol} ${fillAcct()} ${S.bars[0]?.t}` || (part && S.fillsFor !== key)) {   // another symbol or account
+    const got = await Promise.all(syms.map((s) => Promise.all([api('GET', `/api/fills?${q(s)}`), api('GET', `/api/journal?${q(s)}&excursions=false${part ? '&flat=true' : ''}`)])));
+    if (key !== keyNow() || (part && S.fillsFor !== key)) {   // another symbol or account
       fillWant = null;   // picked meanwhile: asked again
       fillAgain = true;
     } else {
-      const done = j.trades.filter((t) => !t.open);
-      S.fills = part ? [...S.fills.filter((x) => x.ts < from), ...f.fills] : f.fills;
+      const fills = got.flatMap(([f]) => f.fills), since = got.map(([, j]) => j.open_since).filter((x) => x != null);
+      const done = got.flatMap(([, j]) => j.trades).filter((t) => !t.open).sort((a, b) => a.entry_ts - b.entry_ts);
+      S.fills = part ? [...S.fills.filter((x) => x.ts < from), ...fills] : fills;
       S.fillTrades = part ? [...S.fillTrades.filter((t) => t.exit_ts < from), ...done] : done;
-      S.fillsOpen = j.open_since;
+      S.fillsOpen = since.length ? Math.min(...since) : null;
       S.fillsFor = key;
-      fillAccounts(f.accounts);
+      fillAccounts(got[0][0].accounts);
+      if (typeof jigsawFills === 'function') jigsawFills(S.fills.filter((f) => f.off));
     }
   } catch {
     S.fillsFor = '';   // none yet: the next ask is for everything
@@ -8633,26 +12644,35 @@ async function fillsFetch() {
   if (fillAgain) { fillAgain = false; fillsFetch(); }
 }
 function fillAccounts(list) {
-  for (const sel of [$('#fills-acct'), $('#jr-acct')]) {
-    const v = sel.id === 'fills-acct' ? fillAcct() : local.get('jrAcct', '');
-    sel.replaceChildren(new Option('All accounts', ''), ...list.map((a) => new Option(a, a)));
-    sel.value = list.includes(v) ? v : '';
-  }
+  const sel = $('#fills-acct'), v = fillAcct();
+  sel.replaceChildren(new Option('All accounts', ''), ...list.map((a) => new Option(a, a)));
+  sel.value = list.includes(v) ? v : '';
+  if (v && !list.includes(v)) { local.set('fillAcct', ''); fillsSchedule(0); }   // gone (one of Jigsaw's switched off, or known by NinjaTrader's name now): all, as the menu says
 }
 $('#fills-acct').onchange = (e) => { local.set('fillAcct', e.target.value); fillsSchedule(0); };
 // A fill is an arrow beside its bar, pointing at the fill price from the left (off the candle, so it shows): a buy in
 // the up color, a sell in the down color, its size beside it. A finished trade: a dotted line from the average entry
-// to the average exit, its net P&L at the exit (none for one closed by a fill the app never got: no exit price).
+// to the average exit, its net P&L at the exit (none for one closed by a fill the app never got: no exit price). A micro's
+// on its full-size contract's chart says its symbol once: at its result, or while it is open at its first fill. What would
+// be written over another is moved beside it, or left out where there is no room.
 function drawFills(ctx) {
   if (!S.st.fills || TK_MULTI || !S.bars.length) return;
+  if (typeof practiceOn === 'function' && practiceOn()) return;   // practice trades alone (web/practice.js)
   const ts = chart.timeScale(), gap = Math.max(2, ts.options().barSpacing * 0.4) + 2;   // the candle's half width and a gap
   const at = (t) => { const i = tradeBar(t); return i == null ? null : logicalX(ts, i); };
   const cut = S.replay ? S.replay.at : Infinity;
+  const other = (x) => (x.symbol && x.symbol !== S.symbol ? ` ${x.symbol}` : ''), named = new Set(), marks = [], tags = [], cells = new Map();
+  // what is drawn, by 64 px of width: [left, right, y, half its height]. over: the first of them a box would lie on
+  const at64 = (l, r) => Array.from({ length: Math.floor(r / 64) - Math.floor(l / 64) + 1 }, (_, k) => Math.floor(l / 64) + k);
+  const put = (...box) => at64(box[0], box[1]).forEach((c) => { if (!cells.has(c)) cells.set(c, []); cells.get(c).push(box); });
+  const over = (l, r, y, h) => { for (const c of at64(l, r)) for (const p of cells.get(c) || []) if (l < p[1] && r > p[0] && Math.abs(y - p[2]) < h + p[3]) return p; return null; };
+  const full = (x) => cells.get(Math.floor(x / 64))?.length > 60;   // (zoomed far out: arrows and lines only)
   ctx.save();
   ctx.font = `600 11px ${css('--font')}`;
-  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
   for (const t of S.fillTrades) {
-    if (t.exit_ts > cut || t.exit == null) continue;
+    if (t.exit_ts > cut || t.exit == null || t.off) continue;
     let x0 = at(t.entry_ts), x1 = at(t.exit_ts);
     const y0 = candles.priceToCoordinate(t.entry), y1 = candles.priceToCoordinate(t.exit);
     if ([x0, x1, y0, y1].includes(null)) continue;
@@ -8663,15 +12683,10 @@ function drawFills(ctx) {
     ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
     ctx.setLineDash([]);
-    const label = money(t.net), w = ctx.measureText(label).width + 10, lx = x1 + 2 * gap + 4;   // right of the exit bar
-    ctx.fillStyle = col;
-    ctx.fillRect(lx, y1 - 9, w, 18);
-    ctx.fillStyle = '#ffffff';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, lx + w / 2, y1);
+    tags.push([t, col, x1 + 2 * gap + 4, y1]);   // right of the exit bar
   }
   for (const f of S.fills) {
-    if (f.ts > cut) continue;
+    if (f.ts > cut || f.off) continue;   // (off: another contract month than these bars, its price would be beside them)
     const x = at(f.ts), y = candles.priceToCoordinate(f.price);
     if (x == null || y == null) continue;
     const buy = f.side > 0, s = 6, tip = x - gap, base = tip - s * 1.6, col = buy ? C.up : C.down;
@@ -8682,10 +12697,35 @@ function drawFills(ctx) {
     ctx.moveTo(tip, y); ctx.lineTo(base, y - s); ctx.lineTo(base, y + s);
     ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.fillRect(base - 5, y - 1, 5, 2);   // a short shaft
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${buy ? '+' : '−'}${f.qty}`, base - 7, y);
-    ctx.textAlign = 'center';
+    put(base - 5, tip, y, s);
+    const first = other(f) && S.fillsOpen != null && f.ts >= S.fillsOpen && !named.has(f.symbol) && !S.fillTrades.some((t) => t.symbol === f.symbol && t.entry_ts <= f.ts && t.exit_ts >= f.ts);
+    if (first) named.add(f.symbol);
+    marks.push([`${buy ? '+' : '−'}${f.qty}${first ? other(f) : ''}`, col, base - 7, y]);
+  }
+  ctx.textAlign = 'right';
+  ctx.strokeStyle = css('--chart-bg');   // an outline: readable over the candles
+  ctx.lineWidth = 3;
+  for (const [label, col, at0, y] of marks) {
+    if (full(at0)) continue;
+    const w = ctx.measureText(label).width;
+    let right = at0, hit = over(right - w, right, y, 6);
+    for (let k = 0; hit && k < 4; k++) { right = hit[0] - 4; hit = over(right - w, right, y, 6); }
+    if (hit) continue;
+    put(right - w, right, y, 6);
+    ctx.strokeText(label, right, y);
+    ctx.fillStyle = col;
+    ctx.fillText(label, right, y);
+  }
+  ctx.textAlign = 'center';
+  for (const [t, col, x, y] of tags) {
+    if (full(x)) continue;
+    const label = money(t.net) + other(t), w = ctx.measureText(label).width + 10, dy = [0, 19, -19, 38, -38].find((d) => !over(x, x + w, y + d, 9));
+    if (dy === undefined) continue;
+    put(x, x + w, y + dy, 9);
+    ctx.fillStyle = col;
+    ctx.fillRect(x, y + dy - 9, w, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, x + w / 2, y + dy);
   }
   ctx.restore();
 }
@@ -8707,21 +12747,24 @@ candles.attachPrimitive(fillPrim);
 // always in front of the drawn ones, and in front of the bars a drawn study can't sit between two line studies: the
 // menu shows the order as drawn. Drawings and alert lines are always in front.
 const LAYER_PRIMS = { fills: fillPrim, big: bigPrim, lines: llPrim, amt: amtPrim, tpo: tpoPrim, gap: gapPrim, ifthen: ifPrim,
-  econ: econPrim, right: rangePrim };
-const layerPrims = () => ({ ...LAYER_PRIMS, ...vpPrims, ...llPrims });   // with the volume profiles on the chart and Level Lines 2, each its own
-const vwapLines = (k) => { const w = VWAPS.find((x) => x.key === k); return [w.mid, ...w.bands.flatMap((b) => [b.up, b.dn])]; };
-const LAYER_LINES = { ve: () => vwapLines('ve'), vr: () => vwapLines('vr'), avwap: () => [avwap], hema: () => [hemaOf().line], dsma: () => dsmaLines,
+  econ: econPrim, right: rangePrim, lvidx: ixPrim };
+const layerPrims = () => ({ ...LAYER_PRIMS, ...vpPrims, ...llPrims, ...Object.fromEntries(orKeys().map((k) => [k, orPrimOf(k)])) });   // with the volume profiles on the chart and Level Lines 2, each its own
+const vwapLines = (k) => (S.vwx[k] ? Object.values(S.vwx[k].lines) : []);
+const LAYER_LINES = { ve: () => vwapLines('ve'), vr: () => vwapLines('vr'), avwap: () => Object.values(S.avx).flatMap((x) => Object.values(x.lines)), hema: () => [hemaOf().line], dsma: () => dsmaLines,
   ...Object.fromEntries(Object.keys(IND_DEFS).filter((t) => !IND_DEFS[t].pane)
     .map((t) => [`i:${t}`, () => S.inds.filter((x) => x.c.type === t).flatMap((x) => x.plots.map((p) => p.s))])) };
 // As it was drawn before there was a choice: front first.
 const LAYER_DEFAULT = ['fills', 'big', 'lines', 'amt', 'tpo', 'gap', 'ifthen', ...VP_KINDS, ...Object.keys(LAYER_LINES).filter((id) => id.startsWith('i:')),
   'hema', 'dsma', 'avwap', 'vr', 've', 'bars', 'econ', 'right'];
+LAYER_DEFAULT.splice(LAYER_DEFAULT.indexOf('amt'), 0, 'orng');   // the opening ranges: in front of the AMT Toolkit's levels
+LAYER_DEFAULT.splice(LAYER_DEFAULT.indexOf('orng'), 0, 'lvidx');   // ES levels on SPX: in front of those (a chart of SPX has neither)
 function layerZ(p) { for (const v of p.views) { const z = v.zOrder; v.zOrder = () => p._z || z(); } }   // its pass: applyLayers
 Object.values(LAYER_PRIMS).forEach(layerZ);
 // Another HTF EMA or volume profile is a layer of its own, after the ones before it.
-const layerDefault = () => LAYER_DEFAULT.flatMap((id) => (MULTI.includes(id) ? instKeys(id) : [id]));
-const layerLines = (id) => (baseOf(id) === 'hema' ? [hemaOf(id).line] : LAYER_LINES[id]());
-const isLineLayer = (id) => id in LAYER_LINES || baseOf(id) === 'hema';
+// (the chart's other VWAPs: each a layer of its own, in front of the RTH and session VWAPs)
+const layerDefault = () => LAYER_DEFAULT.flatMap((id) => (MULTI.includes(id) ? instKeys(id) : id === 'vr' ? [...vwKeys().slice(2), 'vr'] : id === 'orng' ? orKeys() : [id]));
+const layerLines = (id) => (baseOf(id) === 'hema' ? [hemaOf(id).line] : VW_RE.test(id) ? vwapLines(id) : LAYER_LINES[id]());
+const isLineLayer = (id) => id in LAYER_LINES || baseOf(id) === 'hema' || VW_RE.test(id);
 function layersClean(a) {   // every layer once; one it has not seen goes next to its neighbour in the default
   const def = layerDefault(), out = Array.isArray(a) ? [...new Set(a.filter((id) => def.includes(id)))] : [];
   def.forEach((id, i) => {
@@ -8752,7 +12795,7 @@ function layerPlan(order) {
 function layerSeries() {
   const plan = layerPlan(S.layers), lines = (ids) => ids.slice().reverse().flatMap(layerLines);
   const want = [...lines(plan.backLines), vol, ...(altSeries ? [altSeries] : []), candles, ...lines(plan.lines)];   // alt bars under the see-through candles
-  const all = chart.panes()[0].getSeries(), order = [...want.filter((s) => all.includes(s)), ...all.filter((s) => !want.includes(s))];
+  const all = candles.getPane().getSeries(), order = [...want.filter((s) => all.includes(s)), ...all.filter((s) => !want.includes(s))];
   if (order.every((s, i) => all[i] === s)) return;
   order.forEach((s, i) => s.setSeriesOrder(i));
 }
@@ -8784,72 +12827,14 @@ function setLayers(order) {
 applyLayers();
 
 const journalOpen = () => $('#tab-journal').classList.contains('on') && !$('main').classList.contains('side-off');
-let jrReq = 0;
-async function journalLoad() {
-  if (!journalOpen()) return;
-  const id = ++jrReq;   // only the newest request's answer is shown: a longer period's comes later
-  const days = Number($('#jr-range').value), acct = local.get('jrAcct', ''), only = $('#jr-sym').checked;
-  $('#jr-sym-name').textContent = S.symbol;
-  const now = Date.now(), end = now + 60_000, ct = new Date(new Date(now).toLocaleString('en-US', { timeZone: 'America/Chicago' }));
-  const sinceToday = ((ct.getHours() * 60 + ct.getMinutes()) * 60 + ct.getSeconds()) * 1000 + now % 1000 + (ct.getHours() >= 17 ? -17 * 3600e3 : 7 * 3600e3);   // since the 17:00:00 open
-  const start = days === 1 ? now - sinceToday : now - days * 86_400_000;
-  const q = `start=${Math.round(start)}&end=${end}${acct ? `&account=${encodeURIComponent(acct)}` : ''}${only ? `&symbol=${S.symbol}` : ''}`;
-  let j;
-  try { j = await api('GET', `/api/journal?${q}`); } catch (e) { if (id === jrReq) $('#jr-list').replaceChildren(Object.assign(document.createElement('p'), { className: 'jr-empty', textContent: e.message })); return; }
-  if (id !== jrReq) return;
-  fillAccounts(j.accounts);
-  const st = j.stats, cell = (label, v, cls = '') => { const d = document.createElement('div'); d.innerHTML = '<small></small><b></b>'; d.firstChild.textContent = label; d.lastChild.textContent = v; if (cls) d.lastChild.className = cls; return d; };
-  const n2 = (v) => (v == null ? '—' : money(v));
-  $('#jr-stats').replaceChildren(cell('Net P&L', n2(st.net), st.net > 0 ? 'win' : st.net < 0 ? 'loss' : ''), cell('Trades', `${st.trades}${st.open ? ` +${st.open} open` : ''}`),
-    cell('Win rate', st.win_rate == null ? '—' : `${st.win_rate.toFixed(0)}%`), cell('Avg win', n2(st.avg_win)), cell('Avg loss', n2(st.avg_loss)),
-    cell('Profit factor', st.profit_factor == null ? '—' : st.profit_factor.toFixed(2)));
-  $('#jr-stats').querySelectorAll('.win').forEach((e) => { e.style.color = css('--up'); });
-  $('#jr-stats').querySelectorAll('.loss').forEach((e) => { e.style.color = css('--down'); });
-  drawJournalDays(st.days);
-  const list = $('#jr-list');
-  if (!j.trades.length) { list.replaceChildren(Object.assign(document.createElement('p'), { className: 'jr-empty', textContent: j.accounts.length ? 'No trades in this period.' : 'No fills yet: they arrive from the NinjaTrader add-on (re-copy TatankaChartFeed.cs and press F5).' })); return; }
-  list.replaceChildren(...j.trades.slice().reverse().map((t) => {
-    const row = document.createElement('div'), a = document.createElement('span'), p = document.createElement('span'), s1 = document.createElement('small'), s2 = document.createElement('small');
-    row.className = 'jr-row';
-    const dec = S.instruments[t.symbol]?.decimals ?? 2, f = (v) => (v == null ? '…' : v.toFixed(dec));
-    a.className = 'a';
-    a.innerHTML = `<span class="${t.side}"></span> `;
-    a.firstChild.textContent = `${t.side === 'long' ? 'Long' : 'Short'} ${t.qty}`;
-    a.append(` ${t.contract}`);
-    p.className = `p ${t.net > 0 ? 'win' : t.net < 0 ? 'loss' : ''}`;
-    p.textContent = t.open ? 'open' : t.net == null ? 'exit unseen' : money(t.net);
-    s1.textContent = `${ax.md.format(t.entry_ts)} · ${f(t.entry)} → ${f(t.exit)}${t.points != null ? ` (${t.points >= 0 ? '+' : ''}${t.points.toFixed(dec)})` : ''}`;
-    s2.textContent = [t.mae != null && `MAE ${t.mae.toFixed(dec)}`, t.mfe != null && `MFE ${t.mfe.toFixed(dec)}`, t.account].filter(Boolean).join(' · ');
-    row.append(a, p, s1, s2);
-    row.title = [`${t.fills} fills, commission $${t.commission.toFixed(2)}`,
-      t.from_position && "Entry: NinjaTrader's average price for the position (fills before it never reached the app)",
-      t.unseen_exit && 'Closed by a fill that never reached the app: no exit price or P&L'].filter(Boolean).join('\n');
-    row.onclick = () => journalShow(t);
-    return row;
-  }));
-}
-function drawJournalDays(days) {
-  const cv = $('#jr-days'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
-  cv.width = W * dpr; cv.height = H * dpr;
-  const ctx = cv.getContext('2d');
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, W, H);
-  if (!days.length) return;
-  const max = Math.max(...days.map((d) => Math.abs(d.net)), 1), mid = H / 2, bw = Math.max(2, Math.min(18, (W - 8) / days.length - 2));
-  ctx.strokeStyle = css('--line'); ctx.beginPath(); ctx.moveTo(0, mid + 0.5); ctx.lineTo(W, mid + 0.5); ctx.stroke();
-  days.forEach((d, i) => {
-    const h = (Math.abs(d.net) / max) * (mid - 6), x = W - 4 - (days.length - i) * (bw + 2);
-    ctx.fillStyle = d.net >= 0 ? css('--up') : css('--down');
-    ctx.fillRect(x, d.net >= 0 ? mid - h : mid, bw, Math.max(1, h));
-  });
-}
 // A trade from the journal: its symbol on the chart (the active chart in a layout), scrolled to its entry.
 function journalShow(t) {
-  if (!S.instruments[t.symbol]) { toast(`${t.symbol} is not a chart symbol here`); return; }
-  if (TK_MULTI) { workspaces.toActive({ type: 'journal', symbol: t.symbol, entry_ts: t.entry_ts }); return; }   // that chart scrolls to it itself
-  if (S.symbol === t.symbol && S.bars.length) { goToTime(t.entry_ts); return; }
-  S.goTo = { sym: t.symbol, ms: t.entry_ts };   // when its history is in (applyHistory)
-  setSymbol(t.symbol);
+  const sym = tradeChart(t.symbol);
+  if (!S.instruments[sym]) { toast(`${t.symbol} is not a chart symbol here`); return; }
+  if (TK_MULTI) { workspaces.toActive({ type: 'journal', symbol: t.symbol, entry_ts: t.entry_ts, mark: t.mark }); return; }   // that chart scrolls to it itself
+  if (S.symbol === sym && S.bars.length) { goToTime(t.entry_ts); return; }
+  S.goTo = { sym, ms: t.entry_ts };   // when its history is in (applyHistory)
+  setSymbol(sym);
 }
 function goToTime(ms) {
   // a phone's Journal page: the chart has no width, so its bars' view waits for one (viewLoad); this goes after it
@@ -8861,13 +12846,11 @@ function goToTime(ms) {
   }
   chart.timeScale().setVisibleLogicalRange({ from: i - 40, to: i + 60 });
 }
-['#jr-range', '#jr-sym'].forEach((q) => { $(q).onchange = journalLoad; });
-$('#jr-acct').onchange = (e) => { local.set('jrAcct', e.target.value); journalLoad(); };
 let jrTimer = 0;
-function onFill(m) {   // a new fill: markers (the chart's symbol and account only, from the fill on) and the journal refresh
+function onFill(m) {   // a new fill: markers (the chart's symbols and account only, from the fill on) and the journal refresh
   const f = m.fill;
-  if (!f || (f.symbol === S.symbol && (!fillAcct() || f.account === fillAcct()))) fillsSchedule(300, f?.ts);
-  if (journalOpen()) { clearTimeout(jrTimer); jrTimer = setTimeout(journalLoad, 300); }   // several at once: asked once
+  if (!f || (fillSyms().includes(f.symbol) && (!fillAcct() || f.account === fillAcct()))) fillsSchedule(300, f?.ts);
+  if (typeof journalLoad === 'function' && journalOpen()) { clearTimeout(jrTimer); jrTimer = setTimeout(typeof journalSoon === 'function' ? journalSoon : journalLoad, 300); }   // several at once: asked once
 }
 
 // ---- workspaces and layouts (layout.js) --------------------------------------------------------------------------------
@@ -8891,9 +12874,11 @@ function hostActive(m) {
     if (JSON.stringify(inds) !== JSON.stringify(S.indCfg)) S.indCfg = inds;
   }
   if (m.hidden && typeof m.hidden === 'object') S.stHidden = { ...m.hidden };
-  if (m.st && typeof m.st === 'object') {   // the other HTF EMAs and volume profiles: its own, none of the last chart's
+  if (m.vwaps && typeof m.vwaps === 'object') S.vwSet = vwSetClean(m.vwaps);   // its VWAPs' settings
+  if (m.orngs && typeof m.orngs === 'object') S.orSet = orSetClean(m.orngs);   // its opening ranges'
+  if (m.st && typeof m.st === 'object') {   // the other HTF EMAs, volume profiles and VWAPs: its own, none of the last chart's
     const st = { ...S.st, ...m.st }, inst = (o) => Object.keys(o).filter((k) => INST_RE.test(k)).sort().join();
-    for (const k of Object.keys(st)) if (INST_RE.test(k) && !(k in m.st)) delete st[k];
+    for (const k of Object.keys(st)) if ((INST_RE.test(k) || VW_RE.test(k) || OR_RE.test(k)) && !(k in m.st)) delete st[k];
     const moved = inst(st) !== inst(S.st);
     S.st = st;
     if (moved) indSets();
@@ -8921,7 +12906,7 @@ function hostActive(m) {
 function cellPost(type) {
   if (TK_CELL === null || !chartSym(S.symbol)) return;
   window.parent.postMessage({ tk: true, type, sym: S.symbol, spec: S.spec, st: S.st, set: tabSet(), where: setWhere(), inds: S.indCfg,
-    layers: S.layers, hidden: S.stHidden, rth: S.rth, linked: linkedChange, forced: specForced === S.spec }, location.origin);
+    layers: S.layers, hidden: S.stHidden, vwaps: S.vwSet, orngs: S.orSet, rth: S.rth, linked: linkedChange, forced: specForced === S.spec }, location.origin);
   specForced = '';
 }
 let xhairFrame = 0, xhairMs;
@@ -8940,15 +12925,20 @@ if (TK_CELL !== null) {
       linkedChange = !!m.link;
       try { if (m.type === 'symbol') setSymbol(m.sym); else setSpec(m.spec); } finally { linkedChange = false; }
     }
+    else if (m.type === 'study' && VW_RE.test(m.key) && m.on === null) vwRemove(m.key);   // another VWAP taken off on the page
+    else if (m.type === 'study' && OR_RE.test(m.key) && m.on === null) orRemove(m.key);   // another opening range
     else if (m.type === 'study' && INST_RE.test(m.key)) { if (m.on === null) instRemove(m.key); else if (!(m.key in S.st)) instPut(m.key, tabSet()[baseOf(m.key)]); else { S.st[m.key] = !!m.on; studiesChanged(m.key); } }
     else if (m.type === 'study') { if (!replayBlocks(m.key)) { S.st[m.key] = m.on; studiesChanged(m.key); } }
     else if (m.type === 'indset' && typeof m.key === 'string' && m.value && typeof m.value === 'object') tabSetSave(m.key, m.value);
     else if (m.type === 'indall' && typeof m.key === 'string') studyAllHere(m.key, m.freeze);
+    else if (m.type === 'indsall' && m.ind?.std) indsAllHere(m.ind);   // another chart's Apply to all charts: a standard indicator's
+    else if (m.type === 'orall' && m.or?.rec) orAllHere(m.or);   // ...an opening range's
+    else if (m.type === 'vwall' && m.vw?.rec) vwAllHere(m.vw);   // ...a VWAP's
     else if (m.type === 'stpart') cellPart(m.part, m.value);
     else if (m.type === 'set' && m.key === 'chartSet') { try { const cs = JSON.parse(m.value); applyCs(cs); csToAllTabs(csFrom(cs)); } catch { /* not settings */ } }
     else if (m.type === 'alert') openAlertDialog({ price: m.price, sym: m.sym });
     else if (m.type === 'key') quickOpen(m.key);
-    else if (m.type === 'journal') journalShow({ symbol: m.symbol, entry_ts: m.entry_ts });   // a trade clicked in the page's Journal
+    else if (m.type === 'journal') { if (typeof journalMark !== 'function' || journalMark(m.mark || null)) journalShow({ symbol: m.symbol, entry_ts: m.entry_ts }); }   // a trade clicked in the page's Journal
     else if (m.type === 'xhair') {
       // the pointer is on this chart (another's move as it left that one can come after it got here), on its + or its
       // + menu: the crosshair here is the pointer's, or the one held at the +

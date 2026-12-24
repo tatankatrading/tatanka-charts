@@ -33,6 +33,16 @@ function state() {
   };
 }
 
+// A first visit takes the server's workspace (the one an earlier walk saved) into this browser and loads the page again
+// (layout.js apply(): it writes wsOpened, then reloads); a page that starts with it keeps it. So a page has settled when it
+// has a workspace (wsId) and no apply() has written over it since it started (wsOpened as it was then). A fixed wait raced
+// that reload on a loaded PC: it then aborted the reload of cells() below, or undid the layout set before it.
+// wsAtStart(ctx) before a context's first page; pane: the price pane's least height, if any.
+const wsAtStart = (ctx) => ctx.addInitScript(() => { window.__wsOpenedAtStart = localStorage.getItem('wsOpened'); });
+const settled = (page, pane = null) => page.waitForFunction((h) => typeof S !== 'undefined' && S.bars?.length > 50
+  && (h == null || chart.paneSize(0).height > h) && !!localStorage.getItem('wsId')
+  && localStorage.getItem('wsOpened') === window.__wsOpenedAtStart, pane, { timeout: 60000 });
+
 (async () => {
   let browser;
   try { browser = await chromium.launch(); } catch (e) { console.log(JSON.stringify({ skip: `no Chrome for Playwright (${e.message.split('\n')[0]})` })); return; }
@@ -79,15 +89,11 @@ function state() {
   }
   async function device({ width, height, touch = false }) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, serviceWorkers: 'block', isMobile: touch, hasTouch: touch });
+    await wsAtStart(ctx);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => out.errors.push(e.message));
-    let navAt = 0;
-    page.on('framenavigated', (f) => { if (f === page.mainFrame()) navAt = Date.now(); });
     await page.goto(BASE);
-    do {   // a first visit may load the page again (its workspace)
-      await page.waitForFunction(() => typeof S !== 'undefined' && S.bars?.length > 50 && chart.paneSize(0).height > 100, null, { timeout: 30000 });
-      await page.waitForTimeout(250);
-    } while (Date.now() - navAt < 1500);
+    await settled(page, 100);   // (a first visit loads the page again, into its workspace)
     await page.waitForTimeout(1500);
     // what each frame shows, while recording: the tag up, the chart's own label on, the tag's text
     await page.evaluate(() => {
@@ -162,6 +168,10 @@ function state() {
     const d = await device({ width, height }), p = d.page, o = {};
     let s = await d.st();
     const row = s.pane.t + (s.pane.b - s.pane.t) * 0.45, x = s.chart.l + (s.axis.l - s.chart.l) * 0.5;
+    // the scale still from here to the menu, whose price is compared step to step (the walk moves the scale itself after
+    // that, then lets it go): the sim's live ES is at the top of the range, so each new high moves every row's price, and
+    // the + on its row takes the price its row has then (as it should), not the one it had a step before
+    await p.evaluate(() => PS().setAutoScale(false));
     await p.mouse.move(x, row);
     await d.wait(250);
     o.onChart = await d.st();
@@ -381,6 +391,9 @@ function state() {
     const cdp = await d.ctx.newCDPSession(p);
     const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     async function press(x, y) { await touch('touchStart', x, y); await d.wait(900); const s = await d.st(); await touch('touchEnd'); return s; }
+    // the scale still: the price is compared from the press to the menu's close, and with the finger down the + takes
+    // its row's price as the sim's new highs move the range (at the pane's top, a tick each)
+    await p.evaluate(() => PS().setAutoScale(false));
     let s = await d.st();
     const x = s.chart.l + (s.axis.l - s.chart.l) * 0.45;
     for (const [k, frac] of [['mid', 0.45], ['top', 0], ['bottom', 1]]) {
@@ -415,10 +428,11 @@ function state() {
   // ---- a layout of 6 charts (3 x 2 at 1280 x 720): its cells are narrow and short ---------------------------------------
   async function cells(width, height, key) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, serviceWorkers: 'block' });
+    await wsAtStart(ctx);
     const page = await ctx.newPage(), o = {};
     page.on('pageerror', (e) => out.errors.push(e.message));
     await page.goto(BASE);
-    await page.waitForFunction(() => typeof S !== 'undefined' && S.bars?.length > 50, null, { timeout: 30000 });
+    await settled(page);   // in its workspace: the layout set next is not undone, nor the reload after it aborted
     await page.waitForTimeout(1500);
     await page.evaluate(() => localStorage.setItem('layout', '6'));
     await page.reload();
@@ -432,19 +446,35 @@ function state() {
     const d = { page, wait: (ms) => page.waitForTimeout(ms) };
     d.heldRows = (q, box, frame, off) => heldRows(page, q, box, frame, off);
     const st = (c) => c.f.evaluate(state), go = (c, px, py, steps = 6) => page.mouse.move(c.x + px, c.y + py, { steps });
+    // the + up for the pointer's row (py, in the cell) before its place is read, and its menu up after a click: six live
+    // charts in one window can take longer than the waits to draw them on a loaded PC, and the place of a + not up yet is
+    // nowhere (all 0), where the click missed it and no menu opened. 10 s at most each, then read as they are
+    const plusFor = (c, py, ms = 10000) => c.f.waitForFunction((y) => !$('#ax-plus').hidden && plusY != null
+      && Math.abs($('#chart').getBoundingClientRect().top + ppTop() + plusY - y) < 1, py, { timeout: ms }).then(() => true).catch(() => false);
+    const menuUp = (c) => c.f.waitForFunction(() => !$('#ctx').hidden, null, { timeout: 10000 }).catch(() => null);
+    // the pointer to (px, py) in the cell and the + up there, before its menu is opened: a still pointer gets no crosshair
+    // from the chart, so if the chart lost the pointer a moment as it got there (it went with it), it is moved again once
+    const toPlus = async (c, px, py) => {
+      await go(c, px, py);
+      await d.wait(250);
+      if (!(await plusFor(c, py, 4000))) { await go(c, px, py - 1, 1); await go(c, px, py, 1); await plusFor(c, py); }
+    };
     const [c0, c1, c2] = at;
     let s = await st(c1);
     const x = s.chart.l + (s.axis.l - s.chart.l) * 0.5;
     // its + menu, in the middle of the pane and near its top and bottom: beside the + and its tag, inside the cell (it
     // scrolls where it is taller than the room), over neither
     for (const [k, y] of [['mid', s.pane.t + (s.pane.b - s.pane.t) * 0.5], ['bottom', s.pane.b - 3], ['top', s.pane.t + 3]]) {
-      await go(c1, x, y);
-      await d.wait(250);
+      await toPlus(c1, x, y);
       const q = await st(c1);
-      await go(c1, ...mid(q.pr), 8);
+      // straight onto it: near the pane's top the way there crossed the AMT dashboard's tab beside the legend (off the
+      // chart), and on a loaded PC the steps took longer than the moment the + stays after the pointer leaves the chart:
+      // it went, and the click opened the dashboard over the chart instead of the + menu
+      await go(c1, ...mid(q.pr), 1);
       await d.wait(300);
       await page.mouse.click(c1.x + mid(q.pr)[0], c1.y + mid(q.pr)[1]);
       await d.wait(300);
+      await menuUp(c1);
       o[k] = await st(c1);
       o[k].scroll = await c1.f.evaluate(() => { const m = $('#ctx'); return [m.scrollHeight, m.clientHeight]; });
       if (SHOTS && k === 'bottom') await page.screenshot({ path: `${SHOTS}/${key}_menu_near_the_bottom.png`, clip: { x: c1.x, y: c1.y, width: o[k].vw, height: o[k].vh } });
@@ -457,17 +487,19 @@ function state() {
     await go(c0, x, s.pane.t + (s.pane.b - s.pane.t) * 0.4, 4);
     await d.wait(300);
     await page.mouse.move(c1.x + x, c1.y + s.pane.t + (s.pane.b - s.pane.t) * 0.4, { steps: 2 });
-    await d.wait(400);
+    await plusFor(c1, s.pane.t + (s.pane.b - s.pane.t) * 0.4);
+    await d.wait(400);   // (the first chart's late word has come by then)
     o.across = await st(c1);
     // the + menu open in one chart and the pointer on another: the first keeps its + menu, its + and price and the
     // crosshair held at them, not the other's linked one
-    await go(c1, x, s.pane.t + (s.pane.b - s.pane.t) * 0.5);
-    await d.wait(250);
+    const half = s.pane.t + (s.pane.b - s.pane.t) * 0.5;
+    await toPlus(c1, x, half);
     s = await st(c1);
-    await go(c1, ...mid(s.pr), 8);
+    await go(c1, ...mid(s.pr), 1);   // (straight onto it, as above)
     await d.wait(300);
     await page.mouse.click(c1.x + mid(s.pr)[0], c1.y + mid(s.pr)[1]);
     await d.wait(300);
+    await menuUp(c1);
     await page.mouse.move(c2.x + x, c2.y + s.pane.t + (s.pane.b - s.pane.t) * 0.3, { steps: 10 });
     await d.wait(400);
     o.otherChart = await st(c1);

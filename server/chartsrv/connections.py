@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import packages, setup
+from . import ibkr_rule, packages, setup
 from .backup import files
 from .branding import DEFAULTS as BRAND_DEFAULTS
 from .config import instruments_state
@@ -40,6 +40,8 @@ EXTRA_RE = re.compile(r"^([a-z][a-z0-9_]{1,30})-([2-9]|1[0-2])$")   # another on
 NAME_RE = re.compile(r"^[^<>\x00-\x1f]{0,40}$")
 # a new card's field -> the IBKR quotes card's, when that one is set (here or in .env): TWS on 7496 there, 7496 here too
 START = {"ibkr_trades": {"host": "ibkr_host", "port": "ibkr_port"}}
+PRIVATE_KEY = "private"   # a Discord channel's "Private channel: only you can see it" tick (ibkr_rule.py)
+PRIVATE_KINDS = ("discord", "discord_charts")
 
 
 def _f(key, kind, label, note="", **kw) -> dict:
@@ -84,13 +86,16 @@ DEFS = [
               "Needs the https:// address (tailscale serve).", "fields": []},
     {"id": "discord", "title": "Discord", "group": "Alerts and Discord", "main": True, "multi": "Another Discord channel",
      "about": "Alerts to a Discord channel webhook (a private channel).",
-     "fields": [_f("discord_webhook", "secret", "Webhook URL", "channel, Edit, Integrations, Webhooks, Copy URL")]},
+     "fields": [_f("discord_webhook", "secret", "Webhook URL", "channel, Edit, Integrations, Webhooks, Copy URL"),
+                _f(PRIVATE_KEY, "bool", ibkr_rule.PRIVATE_LABEL, "only then do alerts on Interactive Brokers data come here")]},
     {"id": "discord_charts", "title": "Discord: chart posts", "group": "Alerts and Discord", "main": True, "multi": "Another chart-post channel",
      "about": "Where Post to Discord sends a chart picture (the camera button or the chart's menu), with your caption. "
               "Its own webhook, so posts go to the channel you choose, not the alert channel.",
-     "fields": [_f("discord_charts_webhook", "secret", "Webhook URL", "channel, Edit, Integrations, Webhooks, Copy URL")]},
+     "fields": [_f("discord_charts_webhook", "secret", "Webhook URL", "channel, Edit, Integrations, Webhooks, Copy URL"),
+                _f(PRIVATE_KEY, "bool", ibkr_rule.PRIVATE_LABEL, "only then may a chart of Interactive Brokers data be posted here")]},
     {"id": "ntfy", "title": "ntfy", "group": "Alerts and Discord", "multi": "Another ntfy topic",
-     "about": "Phone push through the ntfy app (ntfy.sh or your own server). Use a long topic nobody can guess.",
+     "about": "Phone push through the ntfy app (ntfy.sh or your own server). Use a long topic nobody can guess. "
+              "Alerts on Interactive Brokers data never come here: they go to app notifications and private Discord channels.",
      "fields": [_f("ntfy_url", "secret", "Topic URL", "e.g. https://ntfy.sh/a-long-random-topic")]},
     {"id": "heartbeat", "title": "Heartbeat", "group": "Alerts and Discord",
      "about": "Pinged every 30 s while the feed is healthy, so a service like healthchecks.io tells you when the PC "
@@ -100,6 +105,8 @@ DEFS.insert(next(i for i, d in enumerate(DEFS) if d["id"] == "eia") + 1, {"id": 
              "about": "What the symbol search finds: every US-listed stock and ETF (Nasdaq's list), Coinbase's crypto, futures, "
                       "indices, forex, FRED, plus what the connected feeds list (Alpaca with its keys, Finnhub, your DATA: "
                       "series). Each source is asked again daily and when its connection is saved."})
+DEFS.insert(next(i for i, d in enumerate(DEFS) if d["id"] == "symbols") + 1, {"id": "jigsaw", "title": "Jigsaw daytradr", "group": "Data", "jigsaw": True, "fields": [],
+             "about": "Trades placed in Jigsaw daytradr, from the logs it writes. It only reads: it can place no order."})   # jigsaw.py
 DEFS.append({"id": "login", "title": "Login", "group": "App", "main": True, "login": True, "fields": [],
              "about": "A password for the app. Each phone and PC signs in once and stays signed in (renewed as you use "
                       "it). Without one, a fresh install lets only the PC itself in; an older one, or one with "
@@ -261,7 +268,7 @@ def build(base, saved: dict):
             continue
         vals = saved.get(d["id"]) or {}
         for f in d["fields"]:
-            if f["key"] != "enabled" and vals.get(f["key"]) is not None:
+            if f["key"] not in ("enabled", PRIVATE_KEY) and vals.get(f["key"]) is not None:   # (the tick: Connections.private)
                 v = vals[f["key"]]
                 ch[f["key"]] = (v or None) if f["type"] == "secret" else v
     quotes = quote_feed_names(base)
@@ -332,6 +339,24 @@ class Connections:
         """The other alert and chart-post channels that have a URL: (id, kind, url)."""
         return [(cid, d["id"], u) for cid, d in self.instances()
                 if cid != d["id"] and d["id"] in ("discord", "discord_charts", "ntfy") and (u := self.url(cid, None))]
+
+    def private_tick(self, cid: str) -> bool:
+        """A Discord channel's "Private channel: only you can see it" tick as saved; unsaved, on for the alert channel (a
+        private channel by its definition) and off for every other."""
+        v = (self.saved.get(cid) or {}).get(PRIVATE_KEY)
+        return cid == "discord" if v is None else bool(v)
+
+    def private(self, cid: str, s) -> bool:
+        """Whether a Discord channel counts as private (ibkr_rule.py: Interactive Brokers data may go there): ticked, set,
+        and not a webhook the server knows other people read (ibkr_rule.shared), whatever the tick says."""
+        if type_of(cid) not in PRIVATE_KINDS or not self.private_tick(cid):
+            return False
+        url = self.url(cid, s)
+        return bool(url) and not ibkr_rule.shared(url)
+
+    def private_alert_ids(self, s) -> set[str]:
+        """The Discord alert channels that count as private (Notifier.private)."""
+        return {cid for cid, d in self.instances() if d["id"] == "discord" and self.private(cid, s)}
 
     def owners(self) -> dict[str, str]:
         """Instrument -> the futures plugin that supplies its trades (turned on); the rest come from NinjaTrader. None
@@ -436,6 +461,10 @@ class Connections:
                         row["value"] = v.replace(",", ", ") if f["type"] == "symbols" else v
                 elif k == "enabled":
                     row["value"] = self._enabled(d["id"], s)
+                elif k == PRIVATE_KEY:
+                    row["value"] = self.private_tick(cid)
+                    if ibkr_rule.shared(self.url(cid, s)):
+                        row["note"] = "never private: this webhook is one the server knows other people read"
                 elif f["type"] == "secret":
                     env = None if extra else getattr(self.base, k, None)
                     row.update(set=bool(self.url(cid, s) if extra else getattr(s, k, None)), env=bool(env),
@@ -463,6 +492,9 @@ class Connections:
                 item["instruments"] = True   # its list comes from /api/instruments/config
             if d.get("symbol_list"):
                 item["symbol_list"] = True   # its sources come from /api/symbols/status
+            if d.get("jigsaw"):   # its card comes from /api/jigsaw; listed once there are logs
+                jig = getattr(market, "jigsaw", None)
+                item.update(jigsaw=True, listed=jig is not None and jig.listed(), unavailable=jig is None)
             if need := packages.missing(d.get("requires")):
                 item["install"] = need   # an Install button: POST /api/connections/{id}/install
             if d.get("plugin") == "futures" and self.base.feed == "sim":
@@ -552,8 +584,13 @@ class Connections:
                 return res("off", "Off")
             if st.get("connected") and st.get("version", ADDON_VERSION) < ADDON_VERSION:
                 return res("warn", f"Add-on connected, an older version: update it (below) · {st.get('ticks', 0):,} trades")
-            if st.get("connected"):
-                return res("ok", f"Add-on connected · {st.get('ticks', 0):,} trades · last {_ago(st.get('last_msg_ms'))}")
+            if st.get("connected"):   # last: its last trade, never its last line (it beats every 5 s without a price)
+                owned, light = getattr(market, "trade_owner", {}), getattr(market, "feedlight", None)
+                at = max((t.ts for y, t in getattr(market, "last_tick", {}).items() if y not in owned), default=None)
+                last = _ago(at and at + (st.get("clock_ms") or 0))   # (a trade is stamped on the add-on's PC's clock)
+                if light is not None and light.mute():   # as the dot says it (feedlight.py)
+                    return res("warn", f"Add-on connected, but NinjaTrader sends no prices{f' · last trade {last}' if last else ''}")
+                return res("ok", f"Add-on connected · {st.get('ticks', 0):,} trades{f' · last {last}' if last else ''}")
             if time.time() - st.get("refused", 0) < 90:   # it tries again every 30 s
                 return res("error", "An add-on was turned away: its Token is not this server's. Download the add-on "
                                     "again (below: it has this server's token) or set Token in TatankaChartFeed.cs")
@@ -584,6 +621,9 @@ class Connections:
                 return res("off", "")
             total, bad = sum(sy.count().values()), [k for k, v in sy.errors.items() if v]
             return res("warn" if bad else "ok", f"{total:,} symbols" + (f" · {', '.join(bad)} not updated" if bad else ""))
+        if cid == "jigsaw":
+            jig = getattr(market, "jigsaw", None)
+            return res(*jig.state()) if jig is not None else res("off", "")
         if cid == "instruments":
             if getattr(market, "store", None) is None:
                 return res("off", "")
@@ -776,6 +816,9 @@ async def test(market, cid: str, body: dict) -> dict:
                 return res(False, "Enter the URL first")
             r = await http.get(s.heartbeat_url, timeout=15)
             return res(r.is_success, "Pinged" if r.is_success else f"HTTP {r.status_code}")
+        if cid == "jigsaw" and getattr(market, "jigsaw", None) is not None:
+            state, text = market.jigsaw.state()
+            return res(state == "ok", text)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, IndexError) as e:
         return res(False, f"No answer ({_why(e)})")
     return res(False, "Nothing to test")

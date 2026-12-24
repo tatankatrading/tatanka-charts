@@ -1,6 +1,6 @@
 """Backups of what you made: alerts and their history, drawings, watchlists, workspaces, indicator and chart settings,
-Connections (keys included), app-notification devices, sessions, fills and positions. Market data (ticks, 1m bars)
-and caches the server fills again by itself (symbols, FRED, EIA, COT) are left out, so a backup is small.
+Connections (keys included), app-notification devices, sessions, fills and positions, trade tags and notes. Market data
+(ticks, 1m bars) and caches the server fills again by itself (symbols, FRED, EIA, COT) are left out, so a backup is small.
 
 The server writes one a day (and on Back up now) to CHART_BACKUP_DIR (Docker: the backups folder on the PC, BACKUP_DIR
 in .env) and keeps the newest KEEP. Each is an ordinary SQLite file. The keys inside are as secret as .env: keep the folder
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import auth, setup, webpush
 from .gapfill import ASKED, OLDER_LIMIT, ROLLED
-from .store import Store, connect
+from .store import CATCHUP_TABLES, Store, connect
 
 log = logging.getLogger(__name__)
 KEEP = 30
@@ -35,6 +35,9 @@ LOW_DISK = 5_000_000_000   # bytes free under which the app warns (Connections >
 EVERY_S = 24 * 3600
 NAME_RE = re.compile(r"^tatanka-\d{8}-\d{6}(-before-restore)?\.db$")
 MARKET = {"ticks", "bars_1m", "symbols", "fred_series", "eia_series", "cot_series", "vp_cache"}   # refilled by the server itself
+MARKET |= set(CATCHUP_TABLES)   # the catch-up's tags: by ticks rowid, this database's own (a backup's would be stale)
+MARKET |= {"bars_source", "bars_coarse"}   # a stock's history from IBKR (ib_history.py): with bars_1m, refilled
+MARKET.add("headlines")   # news headlines (headlines.py): kept some days, read again by itself
 # settings about the market data in this database, which a restore leaves: the simulator left (its trades deleted), the
 # setup guide, the contracts it is on (and the old names noted to rename once: market.OLD_NAMES), the ones NinjaTrader
 # quotes a listed future on (market.QUOTE_CONTRACTS), their last rolls and the holes asked for, where NinjaTrader's
@@ -44,7 +47,9 @@ MARKET = {"ticks", "bars_1m", "symbols", "fred_series", "eia_series", "cot_serie
 KEPT = (setup.LEAVE_SIM, setup.SETTING, "contracts", "contracts_old_names", ROLLED, ASKED, OLDER_LIMIT, setup.TS_NAMES,
         "alert_id_high",   # (ids made since a backup are never given again by restoring it)
         "free_alert_last", "quote_contracts",
-        "fix_catchup_checked")   # (the market data's: fix_catchup's last look at its trades)
+        "headlines_state",   # (when each headline source was last read, for the headlines in this database)
+        "fix_catchup_checked",   # (the market data's: fix_catchup's last look at its trades)
+        "journal_rolls")         # (every contract roll in the bars stored here: ROLLED keeps the last one only)
 # the login, which a restore leaves as it is here when this database has had one (_had_login): the password (none, if
 # the login was turned off since), the signed-in devices, and the app-notification devices with the server key they
 # were made for. The backup's would sign in again a phone signed out since (and send it alerts), and bring back a

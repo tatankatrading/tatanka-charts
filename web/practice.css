@@ -1,0 +1,141 @@
+/* Practice trading in bar replay (web/practice.js): its bar under the chart, the chart's violet edge, its dialogs. Violet is
+   practice, and nothing else on the page is. */
+:root { --practice: #b388ff; --practice-bg: #5b3fc4; }
+#pt-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 8px; font-size: 13px;
+  background: #191430; border-top: 3px solid var(--practice); }
+#pt-bar[hidden], #pt-bar [hidden] { display: none; }
+.pt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+#pt-one { flex: 0 1 auto; } #pt-two { flex: 1 1 auto; }
+/* One line only where a position with its chip fits on it too: else two, flat as well, or the chart would jump and the buttons
+   would go from under the pointer as an order fills. */
+@media (max-width: 1770px) { #pt-two { flex-basis: 100%; } }
+#pt-bar button { padding: 4px 9px; white-space: nowrap; font-weight: 600; -webkit-tap-highlight-color: transparent; }
+#pt-bar input[type=text] { width: 58px; padding: 4px 5px; text-align: right; }
+.pt-tag { padding: 3px 8px; border-radius: 4px; background: var(--practice-bg); color: #fff; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+.pt-qty, .pt-split { display: inline-flex; }
+#pt-bar .pt-qty input { width: 40px; text-align: center; border-radius: 0; border-left: 0; border-right: 0; }
+.pt-qty button:first-child, .pt-split button:first-child { border-radius: 6px 0 0 6px; }
+.pt-qty button:last-child, .pt-split button:last-child { border-radius: 0 6px 6px 0; }
+.pt-split button:last-child { border-left: 0; min-width: 26px !important; padding-left: 5px !important; padding-right: 5px !important; }
+#pt-bar .pt-buy { background: #1f5f94; border-color: #3d9be9; color: #fff; }
+#pt-bar .pt-sell { background: #8f2c27; border-color: #e5534b; color: #fff; }
+#pt-bar .pt-buy:hover:not(:disabled) { background: #2a74b2; }
+#pt-bar .pt-sell:hover:not(:disabled) { background: #a9352f; }
+#pt-act { display: inline-flex; gap: 6px; }
+#pt-pos { padding: 4px 0; margin: -4px 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }   /* (the padding: a wait's border is not cut) */
+#pt-pos .dim { color: var(--fg-dim); font-weight: 400; }
+.pt-br { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pt-br label { display: inline-flex; align-items: center; gap: 5px; }
+#pt-bar input[type=checkbox], .pt-sheet input[type=checkbox], .pt-sheet input[type=radio] { accent-color: var(--practice); }
+#pt-risk, #pt-run, #pt-real { color: var(--fg-dim); white-space: nowrap; }
+.pt-gold { padding: 2px 8px; border-radius: 10px; border: 1px solid var(--accent); color: var(--accent-hi); white-space: nowrap; }
+.pt-wait { padding: 2px 8px; border-radius: 10px; border: 1px solid var(--practice); color: #d9c7ff; }
+#pt-also { padding: 2px 6px !important; background: none; }
+.pt-end { margin-left: auto; }
+#pt-own-stop { border-left: 3px solid var(--down); }   /* a position's own, striped as their labels on the chart */
+#pt-own-target { border-left: 3px solid var(--up); }
+.pt-split button[aria-disabled=true] { opacity: .5; }
+.pt-ph { display: none !important; }   /* a phone's */
+#rp-step.pt-ring { box-shadow: 0 0 0 2px var(--practice); border-color: var(--practice); }
+#rp-practice[aria-pressed=true] { border-color: var(--practice); color: #d9c7ff; }
+#rp-badge { padding: 3px 8px; border-radius: 4px; background: var(--practice-bg); color: #fff; font-weight: 700; white-space: nowrap; }
+body.pt-up #toast { bottom: var(--pt-toast); }
+#chart-wrap.pt-on::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 3px solid var(--practice); pointer-events: none; }
+#chart-wrap.pt-hover #chart, #chart-wrap.pt-hover #chart * { cursor: ns-resize !important; }
+#chart-wrap.pt-hover-x #chart, #chart-wrap.pt-hover-x #chart * { cursor: pointer !important; }
+#rp-pick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; }
+#rp-pick .pt-resume { border-color: var(--practice); white-space: nowrap; }
+@media (min-width: 761px) { #replay-bar { width: max-content; } }   /* on one line where the chart has the room for it */
+@media (max-width: 1000px) {   /* an upright iPad: two rows whatever happens; what is cut short is whole in Results */
+  #pt-risk, #pt-pos .t, #rp-badge .l { display: none; }
+  #pt-two, .pt-end { flex-wrap: nowrap; }
+  .pt-end { flex: 1 1 0; justify-content: flex-end; }
+  #pt-run { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #pt-also:not([hidden]) ~ #pt-run { display: none; }
+  #pt-session { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (hover: none) {
+  #pt-bar button, #pt-bar input[type=text] { min-height: 44px; }
+  #pt-bar button { min-width: 44px; }
+  #pt-bar input[type=checkbox] { width: 22px; height: 22px; }
+  .pt-br label { min-height: 44px; }
+  .pt-split button, #rp-pick .pt-resume { min-height: 40px; }
+  .pt-split button:last-child { min-width: 34px !important; }
+  #chart-wrap.pt-on #replay-bar button, #chart-wrap.pt-on #replay-bar select { min-width: 40px; min-height: 40px; }   /* ⏭ is pressed for every bar */
+  #chart-wrap.pt-on #rp-exit { margin-left: 12px; }   /* it leaves the replay */
+}
+@media (max-width: 760px) {   /* a phone, a narrow chart of a layout: three rows; in a position the stop and target are its lines on the chart */
+  .pt-row { gap: 6px; flex: 1 1 100% !important; }
+  #pt-one .pt-tag { order: -3; } #pt-one #pt-pos { order: -2; flex: 1 1 0; } #pt-one .pt-more { order: -1; }
+  #pt-one::before { content: ""; order: 0; flex: 0 0 100%; height: 0; margin-top: -6px; }   /* the first row ends after the menu */
+  #pt-one .pt-buy, #pt-one .pt-sell { flex: 1; }
+  #pt-one .pt-qty { flex: none; }
+  #pt-act { flex: 1 0 100%; display: flex; gap: 6px; } #pt-act button { flex: 1; }
+  #pt-bar:not(.pos) #pt-act { display: none; }   /* flat with orders: their X on the chart */
+  #pt-bar.pos #pt-two, #pt-bar .pt-pc, .pt-end { display: none !important; }
+  .pt-ph { display: inline-block !important; }
+  .pt-ph[hidden] { display: none !important; }
+  #pt-pos { display: flex; align-items: center; gap: 6px; }   /* the P&L and the mark always whole: the price, a wait or the run's sum is cut */
+  #pt-pos > span { flex: none; }
+  #pt-pos > .pt-cut { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  main:not(.side-off) > #pt-bar { display: none; }   /* a panel's page: the bar steps aside with the chart */
+}
+@media (max-height: 480px) {   /* a phone on its side, a chart of a 2 x 2 layout: the bar is one row and the replay bar one line, or no candle would be left to see; the rest is in the ⋯ menu */
+  #pt-bar { padding: 4px 6px; }
+  #pt-bar #pt-two, #pt-bar .pt-hi, #pt-pos .t, #rp-badge .l { display: none; }
+  #chart-wrap.pt-on #legend-st, #chart-wrap.pt-on #amt-warn { display: none; }   /* the studies' names and note: they lay over the candles, under the bars and the labels */
+  body.pt-up #toast { top: 6px; bottom: auto; }
+  #pt-one { flex: 1 1 100% !important; flex-wrap: nowrap; gap: 6px; }
+  #pt-one::before { display: none; }
+  #pt-one .pt-tag, #pt-one #pt-pos, #pt-one .pt-more { order: 0; }
+  #pt-one #pt-pos { flex: 1 1 0; }
+  #pt-one .pt-buy, #pt-one .pt-sell, #pt-one #pt-act, #pt-act button { flex: none; }
+  .pt-ph { display: inline-block !important; }
+  .pt-ph[hidden] { display: none !important; }
+  #pt-pos { display: flex; align-items: center; gap: 6px; }
+  #pt-pos > span { flex: none; }
+  #pt-pos > .pt-cut { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #chart-wrap.pt-on:not(.picking) #replay-bar { left: 50%; right: auto; width: max-content; transform: translateX(-50%); flex-wrap: nowrap; gap: 4px; max-width: calc(100% - 8px); padding: 3px 6px; }
+  #chart-wrap.pt-on:not(.picking) #replay-bar > :not(#rp-badge, #rp-when, #rp-play, #rp-step, #rp-speed, #rp-exit) { display: none; }
+}
+@media (max-height: 480px) and (max-width: 700px) { #pt-one .pt-tag { display: none; } }   /* (the replay bar's badge says it) */
+@media (max-height: 480px) and (max-width: 440px) { #pt-one { flex-wrap: wrap; } #pt-one #pt-pos { order: -1; flex: 1 1 100%; } }
+
+/* its dialogs: a question, Results, Settings */
+.pt-dlg { z-index: 56; }   /* over a menu's or another dialog's */
+.pt-sheet { display: flex; flex-direction: column; width: min(460px, calc(100vw - 24px)); max-height: calc(100% - 32px); background: var(--panel);
+  border: 1px solid var(--line); border-top: 3px solid var(--practice); border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, .6); }
+.pt-sheet.wide { width: min(620px, calc(100vw - 24px)); }
+.pt-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.pt-hd button { border: 0; background: none; padding: 4px 8px; }
+.pt-bd { display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow-y: auto; }
+.pt-bd p { margin: 0; line-height: 1.45; }
+.pt-bd .dim { color: var(--fg-dim); }
+.pt-ft { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.pt-ft button { min-height: 34px; padding: 5px 14px; font-weight: 600; }
+.pt-ft button.safe { border-color: var(--practice); }
+.pt-ft button.danger { color: #ffb3ad; border-color: var(--down); }
+.pt-fld { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+.pt-fld input[type=text] { width: 70px; text-align: right; }
+.pt-fld .seg { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; justify-content: flex-end; }
+.pt-fld label { display: inline-flex; align-items: center; gap: 5px; }
+.pt-fld small { grid-column: 1 / -1; color: var(--fg-dim); font-size: 12px; }
+.pt-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.pt-stats div { display: flex; flex-direction: column; min-width: 0; }
+.pt-stats small { color: var(--fg-dim); font-size: 11.5px; }
+.pt-stats b { font-size: 16px; font-weight: 600; }
+.pt-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.pt-list button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; width: 100%; padding: 7px 4px; border: 0; border-bottom: 1px solid var(--line);
+  border-radius: 0; background: none; text-align: left; }
+.pt-list button:hover { background: rgba(179, 136, 255, .08); }
+.pt-list small { color: var(--fg-dim); font-size: 12px; }
+.pt-list small.pt-mk { grid-column: 1 / -1; color: var(--accent-hi); }
+@media (max-width: 760px) {
+  .pt-dlg { place-items: end center; }
+  .pt-sheet, .pt-sheet.wide { width: 100vw; border-radius: 12px 12px 0 0; max-height: calc(100% - 24px); }
+  .pt-ft button { flex: 1; min-height: 44px; }
+}
+@media (hover: none) {
+  .pt-ft button, .pt-bd button, .pt-fld input[type=text], .pt-fld .seg label { min-height: 44px; }
+  .pt-hd button { min-width: 44px; min-height: 44px; }
+}

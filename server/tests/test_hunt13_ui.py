@@ -110,6 +110,7 @@ const document = { addEventListener(t, f) { (listeners[t] ||= []).push(f); } };
 const S = { placing: false, replayPick: false, replay: null };
 const noop = () => {}, openTf = noop, openSt = noop, setAnchoring = noop, replayPicking = noop, replayExit = noop;
 const chart = { paneSize: () => ({ height: 380 }) }, PS = () => ({ width: () => 60 }), candles = { coordinateToPrice: (y) => 7000 - y / 4 };
+const ppTop = () => 0, ppSize = () => chart.paneSize(0);   // (the price pane at the top)
 const drawings = { letGo: () => false }, openScaleCtx = () => calls.push('scale menu'), openCtx = () => calls.push('menu');
 /*APP*/
 const rightClick = () => { const e = { clientX: 300, clientY: 200, prevented: false, preventDefault() { this.prevented = true; } };

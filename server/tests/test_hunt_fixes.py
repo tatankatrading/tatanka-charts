@@ -17,8 +17,9 @@ from test_feed_plugins import _card, _client, _wait
 from test_review_fixes import build_market
 
 
-def test_a_plugins_gap_fill_opens_before_its_live_trades(tmp_path, monkeypatch):
-    """Trades flow the moment it connects; the hour it was down still fills, for every one of its futures."""
+def test_a_plugins_gap_fill_opens_before_its_live_trades(tmp_path, monkeypatch, in_session):
+    """Trades flow the moment it connects; the hour it was down still fills, for every one of its futures. (At 10:30 CT:
+    at the real time of day the hour can run into the 16:00 break, where the last hole's answer lands outside it.)"""
     m, _ = build_market(tmp_path, monkeypatch)
     now = int(time.time() * 1000)
     hour_ago = now - 3_600_000
@@ -30,7 +31,12 @@ def test_a_plugins_gap_fill_opens_before_its_live_trades(tmp_path, monkeypatch):
             self.connected()
             for s in self.symbols:   # live at once, before the fill has started
                 self.trade(market, s, int(time.time() * 1000), 7010.0 if s == "ES" else 25010.0, 1, 1)
-            await asyncio.sleep(1.5)
+            # connected till its fill is done (the hour, then the holes its answer left), 10 s at most: a fixed 1.5 s cut
+            # the last hole's request short on a loaded PC
+            for _ in range(200):
+                if not market.gapfill.windows:
+                    break
+                await asyncio.sleep(0.05)
 
         async def history(self, symbol, start, end):
             asked.append((symbol, start, end))
@@ -39,7 +45,7 @@ def test_a_plugins_gap_fill_opens_before_its_live_trades(tmp_path, monkeypatch):
 
     feed = Hist("hist", {}, ["ES", "NQ"])
     m.trade_owner = {"ES": "hist", "NQ": "hist"}
-    with pytest.raises(ConnectionError):   # run() ends after 1.5 s: its connection ended
+    with pytest.raises(ConnectionError):   # run() ends once its fill is done: its connection ended
         asyncio.run(feed.serve(m))
     gaps = asked[:2]   # then the holes its answer left (the minutes with no trade), each asked once
     assert [a[0] for a in gaps] == ["ES", "NQ"] and all(a[1] == hour_ago for a in gaps)

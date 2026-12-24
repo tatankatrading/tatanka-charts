@@ -1,8 +1,8 @@
 """Round 14 of the bug hunt, the journal: the Journal tab asks again after a reconnect (every symbol too), MAE and MFE
 of a trade scaled into, of one still open (up to now) and of one held across the chart's contract roll (none), and
-Today from 17:00:00 CT. The app.js parts run in node with the rest stubbed."""
+Today from 17:00:00 CT. The parts of app.js and journal.js run in node with the rest stubbed."""
 import json
-import os
+import re
 import shutil
 import subprocess
 
@@ -11,7 +11,7 @@ import pytest
 from chartsrv import journal
 from chartsrv.models import Bar
 from chartsrv.store import Store
-from test_hunt_web_chart import app_part, ct_ms
+from test_hunt_web_chart import WEB, app_part, ct_ms
 from test_journal import fill
 
 needs_node = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
@@ -19,9 +19,19 @@ MIN = 60_000
 T0 = 1_760_000_000_000 - 1_760_000_000_000 % MIN
 
 
-def node(src: str, tz: str = "America/Chicago"):
-    """Runs src in node in the time zone tz; what it logs last is the result (JSON)."""
-    r = subprocess.run(["node", "-e", src], capture_output=True, text=True, env={**os.environ, "TZ": tz})
+JOURNAL_PARTS = ["jrReq", "journalLoad"]   # web/journal.js's, the rest of it stubbed
+
+
+def journal_part(name: str) -> str:
+    """One top-level declaration of web/journal.js as written there, to where its block closes at the start of a line."""
+    lines = (WEB / "journal.js").read_text().split("\n")
+    i = next(i for i, x in enumerate(lines) if re.match(rf"(?:async )?function {name}\(|let {name} = ", x))
+    return lines[i] if lines[i].endswith(";") else "\n".join(lines[i:next(j for j in range(i, len(lines)) if lines[j] == "}") + 1])
+
+
+def node(src: str):
+    """Runs src in node; what it logs last is the result (JSON)."""
+    r = subprocess.run(["node", "-e", src], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().split("\n")[-1])
 
@@ -53,7 +63,7 @@ with (new Proxy(known, { has: (t, k) => k in t || !(k in globalThis), get: (t, k
       events: [], quotes: [], watchlists: {}, notify: {} };
     onMessage(hello);
     while (timers.length) timers.shift()();
-    console.log(JSON.stringify(asked.filter((u) => u === '/api/journal').length));
+    console.log(JSON.stringify(asked.filter((u) => u === '/api/journal/report').length));
   })();
 }
 """
@@ -65,8 +75,8 @@ def test_the_journal_asks_again_after_a_reconnect(only):
     """The Journal tab open (Today) while the page's socket was closed (a phone locked, the server restarted): fills
     made meanwhile were never heard, so the reconnect's hello asks for the journal once, for every symbol (the
     default) as for this symbol only (before: every symbol was never asked again, its trades and P&L stale)."""
-    parts = ["onMessage", "subscribe", "tapeSymbol", "journalOpen", "jrReq", "journalLoad"]
-    src = RECONNECT_JS.replace("ONLY", json.dumps(only)).replace("/*APP*/", "\n".join(app_part(p) for p in parts))
+    parts = ["onMessage", "subscribe", "tapeSymbol", "journalOpen"]
+    src = RECONNECT_JS.replace("ONLY", json.dumps(only)).replace("/*APP*/", "\n".join([*map(app_part, parts), *map(journal_part, JOURNAL_PARTS)]))
     assert node(src) == 1
 
 
@@ -154,36 +164,18 @@ def test_a_trade_held_across_the_chart_s_roll_gets_no_excursions_from_the_other_
 
 # ---- r14-journal-5: Today starts at 17:00:00 CT ------------------------------------------------------------------------
 
-TODAY_JS = r"""
-const RealDate = Date;
-let NOW = 0;
-class FakeDate extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } }
-const els = {}, $ = (s) => (els[s] ||= { checked: false, value: '1', textContent: '', classList: { contains: (c) => s === '#tab-journal' && c === 'on' } });
-const S = { symbol: 'ES' }, local = { get: (k, d) => d };
-let asked = '';
-const api = (m, url) => { asked = url; return new Promise(() => {}); };
-(function (Date) {
-  /*APP*/
-  const out = [];
-  for (const now of NOWS) {
-    NOW = now;
-    journalLoad();
-    out.push(Number(/start=(\d+)/.exec(asked)[1]));
-  }
-  console.log(JSON.stringify(out));
-})(FakeDate);
-"""
+TODAY = [((2026, 10, 14, 8, 45, 40), (2026, 10, 13, 17, 0)), ((2026, 10, 14, 17, 0, 59), (2026, 10, 14, 17, 0)), ((2026, 10, 14, 16, 59, 59), (2026, 10, 13, 17, 0))]
 
 
-@needs_node
-@pytest.mark.parametrize("tz", ["America/Chicago", "America/New_York", "Europe/Berlin"])
-def test_today_starts_at_17_00_00_ct(tz):
+@pytest.mark.parametrize("now, start", TODAY)
+def test_today_starts_at_17_00_00_ct(now, start):
     """Today asks from the 17:00 CT open itself, whatever second the tab is loaded: a scalp of the reopen (out at
-    17:00:30) is in it (before: from 17:00 and the clock's seconds, 17:00:40.250 when loaded at 08:45:40.250)."""
-    nows = [ct_ms(2026, 10, 14, 8, 45, 40) + 250, ct_ms(2026, 10, 14, 17, 0, 59) + 900, ct_ms(2026, 10, 14, 16, 59, 59) + 999]
-    src = TODAY_JS.replace("NOWS", json.dumps(nows)).replace("/*APP*/", "\n".join(
-        app_part(p) for p in ["journalOpen", "jrReq", "journalLoad"]))
-    assert node(src, tz) == [ct_ms(2026, 10, 13, 17, 0), ct_ms(2026, 10, 14, 17, 0), ct_ms(2026, 10, 13, 17, 0)]
+    17:00:30) is in it (before: from 17:00 and the clock's seconds, 17:00:40.250 when loaded at 08:45:40.250). The server
+    works it out (journal_report.period; the page's own clock and time zone are not asked): test_journal_report.py has the
+    other periods."""
+    from chartsrv.journal_report import period
+    for ms in (0, 250, 999):
+        assert period("today", None, None, ct_ms(*now) + ms)[2] == ct_ms(*start)
 
 
 # ---- the Journal tab asks again when the side panel is shown (a fill heard while it was hidden) ------------------------
@@ -211,7 +203,7 @@ with (new Proxy(known, { has: (t, k) => k in t || !(k in globalThis), get: (t, k
     const out = [];
     for (let i = 0; i < 2; i++) {   // shown, then hidden again
       $('#side-toggle').onclick();
-      out.push([!$('main').classList.contains('side-off'), asked.filter((u) => u === '/api/journal').length]);
+      out.push([!$('main').classList.contains('side-off'), asked.filter((u) => u === '/api/journal/report').length]);
     }
     console.log(JSON.stringify(out));
   })();
@@ -225,6 +217,6 @@ def test_the_journal_asks_again_when_the_side_panel_is_shown():
     isn't shown), so showing the panel again asks for it (before: the trades and P&L from before the fill stayed until
     the next one). Hiding it asks nothing."""
     from test_hunt_web_chart import app_lines
-    parts = ["setSide", "journalOpen", "jrReq", "journalLoad"]
-    src = SIDE_JS.replace("/*APP*/", "\n".join(app_part(p) for p in parts) + "\n" + app_lines("$('#side-toggle').onclick", "$('#side-toggle').onclick"))
+    parts = [*map(app_part, ["setSide", "journalOpen"]), *map(journal_part, JOURNAL_PARTS)]
+    src = SIDE_JS.replace("/*APP*/", "\n".join(parts) + "\n" + app_lines("$('#side-toggle').onclick", "$('#side-toggle').onclick"))
     assert node(src) == [[True, 1], [False, 1]]

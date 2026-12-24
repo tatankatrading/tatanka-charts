@@ -6,24 +6,105 @@ and cut at the RTH close, as NinjaTrader on an RTH trading-hours template; a bar
 short ends there, as NinjaTrader ends a partial holiday's session) and stamped with their close time, as on
 NinjaTrader. Each bar sees the daily ATR(10) of the completed sessions before its own, as the indicator's daily
 series does (on an RTH chart, daily bars of the regular hours). Only closed bars are processed
-(Calculate.OnBarClose). Results are recomputed per request: the chart asks again when one of its bars closes."""
+(Calculate.OnBarClose). Results are recomputed per request: the chart asks again when one of its bars closes.
+
+This app's own additions (the NinjaTrader TPO Profile has neither): each profile's high and low (the 50% line, at their
+midpoint) and, for the profiles drawn with letters, its stats (window_stats): total volume, buy minus sell volume, the
+number of trades, buy minus sell trades (from the stored trades' aggressor sides), over the minutes of the profile's own
+bars. The developing profile's are through now, its forming bar included while it is in the session; between answers
+the chart asks /api/tpo/live (TpoService.live) for them again."""
 import asyncio
 import threading
 import time
 from bisect import bisect_left
+from collections import OrderedDict
 from datetime import timedelta
 from itertools import chain
 
-from . import sessions, tpo
+from . import roll_shift, sessions, tpo
 from .amt_runner import ct, epoch_ms
 from .sessions import SessionClock, previous_session_start, session_start
-from .store import iter_bars_1m
+from .store import connect, iter_bars_1m
 from .studies import RthClock
 
 EXTRA_SESSIONS = 3      # loaded beyond LetterDays + PolylineDays, so the oldest drawn day is complete
 DAILY_DAYS = 300        # calendar days of daily bars behind the first request, so the ATR(10) has settled
 DAILY_TTL_S = 900       # reread daily bars this often, so a backfill shows up without a restart
 DAILY_SETTLED = 200     # bar replay: the kept daily bars do if they start this many calendar days before its day
+STATS_SHARE = 0.95      # a stat some minutes lack the data for: shown "≈" while the others hold this share of the volume
+SIDES_KEPT = 512        # windows whose trades' sides are kept counted (TpoService.sides)
+LIVE_SPAN_MS = 26 * sessions.HOUR_MS   # /api/tpo/live: a window no longer than this (a Globex session is 23 hours)
+# Each minute's buy-aggressor and sell-aggressor trades (side +1 and -1; a trade with no side, 0, is in neither).
+SIDES_SQL = ("SELECT ts / 60000 * 60000, SUM(side > 0), SUM(side < 0) FROM ticks WHERE symbol=? AND ts>=? AND ts<? "
+             "AND side != 0 GROUP BY 1")
+
+
+def minute_row(m) -> tuple:
+    """What the stats read of a 1-minute bar: (open ms, high, low, volume, buy volume, sell volume, trades). A buy and
+    sell volume of None is Interactive Brokers' history (ib_history.py stores them NULL: no aggressor data)."""
+    return (m.t, m.h, m.l, m.v or 0, m.bv, m.sv, m.n or 0)
+
+
+def _kept(minute_bars, rows: list):
+    """The minutes as they go by, each kept as a minute_row."""
+    for m in minute_bars:
+        rows.append(minute_row(m))
+        yield m
+
+
+def _shown(value: int, have: int, total: int) -> tuple:
+    """A stat worked out from the minutes that have its data (have: their volume) of a session of `total` volume:
+    (value, approximate). Every minute with volume has it: the value as it is. Some don't (minutes filled from
+    NinjaTrader's history or imported as 1-minute bars, which have no aggressor sides or trade counts): while the ones
+    that have it hold STATS_SHARE of the volume or more, the value scaled up to the whole volume, approximate; under
+    that, or none has it: (None, False), n/a."""
+    if total <= 0 or have <= 0:
+        return None, False
+    if have >= total:
+        return int(value), False
+    share = have / total
+    if share < STATS_SHARE:
+        return None, False
+    return int(round(value / share)), True
+
+
+def window_stats(rows: list, start: int, end: int, sides: dict | None = None) -> dict:
+    """The high and low (hl) and the stats of the minutes opening in [start, end) of rows (minute_row tuples in time
+    order): v, the total volume; dv, buy minus sell volume (the minutes' aggressor split: Interactive Brokers' minutes
+    and ones filled with no trade sides have none); n, the number of trades (the minutes' trade counts: imported 1-minute
+    bars have none); dn, buy minus sell trades (sides: each minute's (buys, sells) of the stored trades, SIDES_SQL; a
+    minute without them has no sides). dv, n and dn are None (n/a) or approximate (named in approx) as _shown says.
+    No minutes: hl and stats None."""
+    i, j = bisect_left(rows, (start,)), bisect_left(rows, (end,))
+    if i >= j:
+        return {"hl": None, "stats": None}
+    hi, lo = rows[i][1], rows[i][2]
+    vol = v_split = delta = v_count = trades = v_sides = d_trades = 0
+    for t, h, low, v, bv, sv, n in rows[i:j]:
+        if h > hi:
+            hi = h
+        if low < lo:
+            lo = low
+        if v <= 0:
+            continue
+        vol += v
+        if bv is not None and sv is not None and bv + sv > 0:
+            v_split += v
+            delta += bv - sv
+        if n > 0:
+            v_count += v
+            trades += n
+        s = sides.get(t) if sides else None
+        if s:
+            v_sides += v
+            d_trades += s[0] - s[1]
+    stats, approx = {"v": vol}, []
+    for k, value, have in (("dv", delta, v_split), ("n", trades, v_count), ("dn", d_trades, v_sides)):
+        stats[k], near = _shown(value, have, vol)
+        if near:
+            approx.append(k)
+    stats["approx"] = approx
+    return {"hl": [hi, lo], "stats": stats}
 
 
 def own_hours(s: dict, rth) -> dict:
@@ -192,17 +273,23 @@ class Daily:
 
 
 def run(s: dict, tick: float, minutes: int, minute_bars, daily: Daily, now_ms: int, record: list | None = None,
-        rth: tuple[str, str] | None = None, calendar: str | None = None):
+        rth: tuple[str, str] | None = None, calendar: str | None = None, keep: dict | None = None):
     """Feeds closed chart bars to a TpoProfile (rth: an RTH chart's, its sessions the regular ones; calendar: the
     instrument's holiday group, a bar ending at a halt or early close). Returns the profile and each processed bar's
-    open by close time."""
+    open by close time. keep: filled with what the stats read (add_stats): rows, every minute read (minute_row);
+    forming, the forming bar's (open, close, session open) or None; sess, the last closed bar's session open."""
     eng = tpo.TpoProfile(s, tick)
+    if keep is not None:
+        keep.update(rows=[], forming=None, sess=None)
+        minute_bars = _kept(minute_bars, keep["rows"])
     bars = chart_bars(minute_bars, minutes, rth, calendar)
     open_of: dict = {}
     prev_sess = None
     shown = 0
     for i, (k, close, h, l, sess, *_) in enumerate(bars):
         if i == len(bars) - 1 and close > now_ms:
+            if keep is not None:
+                keep["forming"] = (k, close, sess)
             break       # the forming bar
         n = daily.before(sess)
         if record is not None:
@@ -219,12 +306,47 @@ def run(s: dict, tick: float, minutes: int, minute_bars, daily: Daily, now_ms: i
         prev_sess = sess
         eng.OnBarUpdate()
         open_of[t] = k
+    if keep is not None:
+        keep["sess"] = prev_sess
     return eng, open_of
 
 
-def payload(eng: tpo.TpoProfile, open_of: dict, minutes: int) -> dict:
+def forming_in_session(eng: tpo.TpoProfile, keep: dict) -> int | None:
+    """The forming bar's close when the developing profile takes it once it closes (its session's, as OnBarUpdate tells
+    them: with Filter by Time inside the Session Time window that opened the developing profile, else in the same
+    session as the last closed bar), else None."""
+    f = keep.get("forming")
+    if f is None or not (eng.hasLive and eng.liveInSession):
+        return None
+    _, close, sess = f
+    if eng.FilterByTime:
+        t = ct(close)
+        return close if eng.IsInSession(t) and eng.GetSessionOpen(t) == eng.sessionStartTime else None
+    return close if sess == keep.get("sess") else None
+
+
+def add_stats(d: dict, rows: list, sides) -> dict:
+    """Each profile of payload's answer d with its high and low (hl: [high, low], the 50% line's) and, drawn with
+    letters, its stats (window_stats) over the minutes of its window (win). sides(start, end): the window's trades'
+    sides (TpoService._sides)."""
+    for p in d["profiles"]:
+        a, b = p["win"]
+        letters = p["mode"] == "L"
+        st = window_stats(rows, a, b, sides(a, b) if letters else None)
+        p["hl"] = st["hl"]
+        p["stats"] = st["stats"] if letters else None
+    return d
+
+
+def payload(eng: tpo.TpoProfile, open_of: dict, minutes: int, forming: int | None = None) -> dict:
     """What the browser draws. x0 is the open of the profile's first bar plus the bar offset; letters sit one
-    bar (col ms) apart from there, as NinjaTrader draws them one bar slot apart from the first bar."""
+    bar (col ms) apart from there, as NinjaTrader draws them one bar slot apart from the first bar (the browser's
+    width settings widen or narrow that: TPO_DRAWING in web/app.js). poc_end is x0 plus cols bars, or with Extend POC
+    where the extension ends (poc_ext); ext_end is where a line carried on through the next session ends, Extend POC
+    on or off (the same as poc_end where poc_ext; null where it would not reach past the profile's own lines): Extend
+    VAH/VAL, a drawing setting, draws the value area lines to it. block is the Block Size the letters were made with.
+    win: the profile's own bars, from the first one's open to the last one's close (the developing profile's to the
+    forming bar's close, given as forming: forming_in_session), what its high, low and stats are of (add_stats)."""
     col_s = minutes * 60
     col = col_s * 1000
     off = eng.XOffsetBars * col
@@ -239,14 +361,18 @@ def payload(eng: tpo.TpoProfile, open_of: dict, minutes: int) -> dict:
                 poc_end = x0 + d["poc_cols"] * col
             else:
                 poc_end = open_of[ext] if ext in open_of else last_open + col
+            nxt = d["ext_end"]
+            ext_end = None if nxt is None else open_of[nxt] if nxt in open_of else last_open + col
             letters = d["mode"] == "L"
+            end = forming if d["live"] and forming is not None else epoch_ms(p.TimeEnd)
             profiles.append({
                 "mode": d["mode"], "live": d["live"], "x0": x0, "step": p.TickStep, "poc": p.PocPrice,
-                "max": p.MaxCount, "cols": d["poc_cols"], "poc_end": poc_end,
+                "max": p.MaxCount, "cols": d["poc_cols"], "poc_end": poc_end, "poc_ext": ext is not None, "ext_end": ext_end,
                 "va": list(d["va"]) if d["va"] else None,
                 "rows": [[r.Price, r.Letters if letters else len(r.Letters)] for r in p.Rows],
+                "win": [open_of[p.TimeStart], end],
             })
-    return {"version": tpo.VERSION, "minutes": minutes, "col": col, "ready": True,
+    return {"version": tpo.VERSION, "minutes": minutes, "col": col, "block": eng.BlockMinutes, "ready": True,
             "through": open_of[eng.Time0] if open_of else None, "step": eng.tickStep, "profiles": profiles}
 
 
@@ -256,6 +382,9 @@ class TpoService:
         self.lock = threading.Lock()
         self.daily: dict[str, dict[bool, Daily]] = {}   # symbol -> its daily bars: all hours' (False), the RTH's (True)
         self.replay_daily: dict[tuple[str, bool], Daily] = {}   # bar replay's, where the kept ones start too late
+        # (symbol, a window's start) -> (counted up to, {minute: (buys, sells)}): the trades' sides counted (_sides)
+        self.sides: OrderedDict[tuple[str, int], tuple[int, dict]] = OrderedDict()
+        self.sides_lock = threading.Lock()
 
     async def get(self, sym: str, minutes: int, s: dict, rth: bool = False, until: int | None = None) -> dict:
         """rth: an RTH chart's profile (ignored for an instrument without regular hours). until: bar replay's clock,
@@ -265,19 +394,97 @@ class TpoService:
         now = int(time.time() * 1000) if until is None else min(until // 60_000 * 60_000, int(time.time() * 1000))
         inst = self.m.instruments[sym]
         hours = inst.rth if rth else None
-        return await asyncio.to_thread(self._compute, sym, inst.tick_size, minutes, s, split, live, now, hours, until is not None)
+        roll = self.roll(sym, s, until)   # read here: the store is this thread's
+        return await asyncio.to_thread(self._compute, sym, inst.tick_size, minutes, s, split, live, now, hours, until is not None,
+                                       roll)
 
-    def _compute(self, sym, tick, minutes, s, split, live, now, rth=None, replay=False):
+    async def engine(self, sym: str, minutes: int, s: dict, rth: bool = False, back: int | None = None):
+        """The engine as /api/tpo runs it for a chart now (its closed bars, the same daily ATR), for the prior POC alert
+        (tpo_alerts.py). back: the sessions loaded back from the current one (None: the chart's, Letter Days + Polyline
+        Days + EXTRA_SESSIONS). (engine, open_of, now ms)."""
+        split, live = self.m.recent_minutes(sym)
+        now = int(time.time() * 1000)
+        inst = self.m.instruments[sym]
+        hours = inst.rth if rth else None
+        roll = self.roll(sym, s)
+        eng, open_of = await asyncio.to_thread(self._engine, sym, inst.tick_size, minutes, s, split, live, now, hours,
+                                               False, back, roll)
+        return eng, open_of, now
+
+    def _engine(self, sym, tick, minutes, s, split, live, now, rth=None, replay=False, back=None, roll=None, keep=None):
         cur = session_start(now)
         start = cur
-        for _ in range(s["LetterDays"] + s["PolylineDays"] + EXTRA_SESSIONS):
+        for _ in range(s["LetterDays"] + s["PolylineDays"] + EXTRA_SESSIONS if back is None else back):
             start = previous_session_start(start)
         db = self.m.store.path
         daily = self.daily_for(sym, cur, bool(rth), replay)
-        eng, open_of = run(s, tick, minutes, chain(iter_bars_1m(db, sym, start, split), live), daily, now, rth=rth,
-                           calendar=self.m.instruments[sym].calendar)
+        mins = chain(iter_bars_1m(db, sym, start, split), live)
+        if roll is not None:   # Shift At Roll (self.roll): the old contract's sessions, up by the spread
+            mins = roll.bars(mins)
+        return run(s, tick, minutes, mins, daily, now, rth=rth, calendar=self.m.instruments[sym].calendar, keep=keep)
+
+    def roll(self, sym: str, s: dict, until: int | None = None):
+        """The symbol's last roll (roll_shift.BarShift) for a profile with Shift At Roll on, once its spread is known:
+        the sessions charted on the old contract are moved up by the spread, so the days before a roll line up with
+        the new contract's prices. None at bar replay's clock (until) before the roll: its bars are the old contract's
+        own. The daily ATR (the row height) is the stored bars' either way."""
+        if not s.get("ShiftAtRoll", True):
+            return None
+        rs = getattr(self.m, "roll_shift", None)
+        if rs is not None:
+            rs.last(sym)
+        r = roll_shift.bar_shift(self.m.store, sym)
+        return r if r is None or r.seen(until) else None
+
+    def _compute(self, sym, tick, minutes, s, split, live, now, rth=None, replay=False, roll=None):
+        keep: dict = {}
+        eng, open_of = self._engine(sym, tick, minutes, s, split, live, now, rth, replay, roll=roll, keep=keep)
+        d = payload(eng, open_of, minutes, forming_in_session(eng, keep))
+        db = connect(self.m.store.path, readonly=True)
+        try:   # the trades counted up to now (bar replay's: its minute)
+            add_stats(d, keep["rows"], lambda a, b: self._sides(db, sym, a, min(b, now)))
+        finally:
+            db.close()
         # the Session Time it ran (own_hours: moved to the instrument's hours, or as typed), as the Studies panel says
-        return {**payload(eng, open_of, minutes), "session": s["SessionTime"]}
+        return {**d, "session": s["SessionTime"], "at": now}
+
+    async def live(self, sym: str, start: int, end: int, until: int | None = None) -> dict:
+        """The developing profile's high, low and stats (window_stats) now, for /api/tpo/live: of the minutes in [start,
+        end), the window (win) the last answer gave it (its forming bar's close: the bars it takes). until: bar replay's
+        clock. The chart asks every few seconds between answers, so they move as it trades."""
+        split, live = self.m.recent_minutes(sym) if until is None else self.m.recent_minutes(sym, until)
+        now = int(time.time() * 1000) if until is None else min(until // 60_000 * 60_000, int(time.time() * 1000))
+        return await asyncio.to_thread(self._live, sym, start, end, split, live, now)
+
+    def _live(self, sym, start, end, split, live, now):
+        path = self.m.store.path
+        rows = [minute_row(m) for m in chain(iter_bars_1m(path, sym, start, min(split, end)), live) if start <= m.t < end]
+        db = connect(path, readonly=True)
+        try:
+            st = window_stats(rows, start, end, self._sides(db, sym, start, min(end, now)))
+        finally:
+            db.close()
+        return {"win": [start, end], "at": now, **st}
+
+    def _sides(self, db, sym: str, start: int, upto: int) -> dict:
+        """Each minute's (buys, sells) of the stored trades from start to upto (SIDES_SQL), counted once: what a window
+        starting at start had counted is kept (sides), and only its last minute, which may have traded on since, and
+        what came after are counted again. Counted further than upto before (bar replay gone back): all again."""
+        key = (sym, start)
+        with self.sides_lock:
+            got = self.sides.get(key)
+        done, have = got if got is not None and got[0] <= upto else (start, {})
+        lo = max(start, (done - 1) // 60_000 * 60_000) if done > start else start
+        out = {k: v for k, v in have.items() if k < lo}
+        if upto > lo:
+            for k, buys, sells in db.execute(SIDES_SQL, (sym, lo, upto)):
+                out[k] = (buys, sells)
+        with self.sides_lock:
+            self.sides[key] = (max(upto, start), out)
+            self.sides.move_to_end(key)
+            while len(self.sides) > SIDES_KEPT:
+                self.sides.popitem(last=False)
+        return out
 
     def forget(self, sym: str):
         """The symbol's history changed (a gap fill): its daily bars are read again, bar replay's too."""
@@ -285,6 +492,9 @@ class TpoService:
             self.daily.pop(sym, None)
             for k in [k for k in self.replay_daily if k[0] == sym]:
                 del self.replay_daily[k]
+        with self.sides_lock:   # its trades too
+            for k in [k for k in self.sides if k[0] == sym]:
+                del self.sides[k]
 
     def daily_for(self, sym: str, cur: int, rth: bool = False, replay: bool = False) -> Daily:
         """The symbol's completed daily bars before the session opening at `cur` (blocking: call in a thread); rth:

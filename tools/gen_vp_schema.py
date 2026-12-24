@@ -26,6 +26,16 @@ LOCAL = {
 }
 
 
+# This app's own settings that the NinjaTrader indicators don't have: app key -> (the setting they follow, [settings]),
+# each put right after it, in its group and order.
+SHIFT = {"name": "ShiftAtRoll", "label": "Shift At Roll", "type": "bool", "default": True}
+EXTRA = {
+    "prof": ("SessionsToKeep", [{**SHIFT, "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the sessions from before the roll line up with the new contract's prices. Off: every profile at the prices it traded."}]),
+    "aavp": ("ValueAreaMethod", [{**SHIFT, "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the profiles from before the roll line up with the new contract's prices. A profile whose anchor period began before the old contract was charted (a year's) is left as it traded. Off: every profile at the prices it traded."}]),
+    "pvp": ("ProfilesToKeep", [{**SHIFT, "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the profiles from before the roll line up with the new contract's prices. A profile whose period began before the old contract was charted (a year's) is left as it traded. Off: every profile at the prices it traded."}]),
+}
+
+
 def parse(text: str, key: str = "") -> dict:
     text = text.replace("\r", "")
     title, version = re.search(r"^// (Tatanka [A-Za-z ]+?) v?(\d+\.\d+\.\d+)", text, re.M).groups()   # "1.0.0" or "v1.0.1"
@@ -74,6 +84,13 @@ def parse(text: str, key: str = "") -> dict:
             lo, hi = (float(v) for v in rng.groups())
             x["min"], x["max"] = (int(lo), int(hi)) if x["type"] == "int" else (lo, hi)
         out.append(x)
+    if key in EXTRA:
+        after, more = EXTRA[key]
+        at = next((i for i, x in enumerate(out) if x["name"] == after), None)
+        if at is not None:
+            add = [{"name": x["name"], "group": out[at]["group"], "order": out[at]["order"], "label": x["label"],
+                    "description": x["description"], "type": x["type"], "default": x["default"]} for x in more]
+            out[at + 1:at + 1] = add
     return {"title": title, "version": version, "settings": out}
 
 

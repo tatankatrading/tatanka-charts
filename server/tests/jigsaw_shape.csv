@@ -1,0 +1,11 @@
+2026-12-17 10:12:05.102;Order Create  ; 00000000-0000-4000-8000-000000000001 ; 100001@Clearing ; MESH27 ; Buy ;   ; 3 ; 0 ; Market ; 0 ; 0 ; 0 ; DAY ;   ; 
+2026-12-17 10:12:05.118;Order Status  ; 00000000-0000-4000-8000-000000000001 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Buy ; Submitted ; 3 ; 0 ; Market ; 0 ; 0 ; 0 ; DAY ;  ; 
+2026-12-17 10:12:05.171;Order Status  ; 00000000-0000-4000-8000-000000000001 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Buy ; Placed ; 3 ; 0 ; Market ; 0 ; 0 ; 6946.75 ; DAY ;  ; 
+2026-12-17 10:12:05.190;Position Status  ; 00000000-0000-4000-8000-000000000003 ; 100001@Clearing ; MESH27 ; Short ;   ;   ; 0.00000000 ;   ;   ;   ;   ; 6950.5 ;   ;   ;  
+2026-12-17 10:12:05.214;Order Status  ; 00000000-0000-4000-8000-000000000001 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Buy ; Filled ; 3 ; 3 ; Market ; 0 ; 0 ; 6941.75 ; DAY ;  ; 
+2026-12-17 10:12:05.221;Order Status  ; 00000000-0000-4000-8000-000000000001 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Buy ; Filled ; 3 ; 3 ; Market ; 0 ; 0 ; 6941.75 ; DAY ;  ; 
+2026-12-17 13:05:40.300;Order Create  ; 00000000-0000-4000-8000-000000000002 ; 100001@Clearing ; MESH27 ; Sell ;   ; 1 ; 0 ; Limit ; 0 ; 0 ; 6955.00 ; DAY ;   ; note
+2026-12-17 13:05:40.322;Order Status  ; 00000000-0000-4000-8000-000000000002 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Sell ; Submitted ; 1 ; 0 ; Limit ; 0 ; 0 ; 6955.00 ; DAY ;  ; note
+2026-12-17 13:05:40.377;Order Status  ; 00000000-0000-4000-8000-000000000002 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Sell ; Placed ; 1 ; 0 ; Limit ; 0 ; 0 ; 6955 ; DAY ;  ; note
+2026-12-17 14:31:12.450;Order Cancel  ; 00000000-0000-4000-8000-000000000002 ; 100001@Clearing ; MESH27 ; Sell ;   ; 1 ; 0 ; Limit ; 0 ; 0 ; 6955 ; DAY ;  ; note ; None
+2026-12-17 14:31:12.519;Order Status  ; 00000000-0000-4000-8000-000000000002 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; 100001@Clearing ; MESH27 ; Sell ; Cancelled ; 1 ; 0 ; Limit ; 0 ; 0 ; 6955 ; DAY ;  ; note

@@ -48,7 +48,7 @@ const indReady = () => true, biasParse = (rows) => rows.split('\\n'), indSym = (
   console.log(JSON.stringify({ ind, ifs }));
 })();
 """
-BROADCAST_PARTS = ["indCache", "indHeard", "loadInd", "indSymbolSaved", "indSaved", "ifHeard", "replayUntil", "ifRequest", "onMessage"]
+BROADCAST_PARTS = ["indCache", "indHeard", "loadInd", "indSymbolSaved", "indSaved", "ifThenOf", "ifBlock", "ifTake", "ifHeard", "replayUntil", "ifRequest", "onMessage"]
 
 
 @needs_node
@@ -70,7 +70,7 @@ def test_settings_and_if_then_blocks_broadcast_while_asked_for_are_kept():
 RVOL_JS = """
 const IND_DEFS = { rvol: {} }, S = { bars: [{ t: 1, v: 1, seq: 1 }] }, timeOf = (b) => b.t, got = [];
 const indRunner = (c, seconds) => { got.push(seconds); return { step: () => [null] }; };
-const isTime = () => S.kind === 'time';
+const isTime = () => S.kind === 'time', indMore = () => null;
 /*APP*/
 for (const [kind, spec] of [['time', '15s'], ['time', '5m'], ['time', '1D'], ['tick', '500t'], ['volume', '5000v'], ['range', '16r'], ['renko', '8k']]) {
   Object.assign(S, { kind, spec });

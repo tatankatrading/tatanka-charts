@@ -55,6 +55,27 @@ def test_wipe_drops_the_session_profiles_built_from_those_trades(tmp_path):
     assert sqlite3.connect(path).execute("SELECT COUNT(*) FROM vp_cache").fetchone()[0] == 0
 
 
+def test_wipe_drops_the_order_flow_tags_made_from_those_trades(tmp_path):
+    """The marks of the order flow alerts fired on the simulator's trades: on the real chart they would sit at the made-up
+    prices and times. The alerts and their log stay, as every alert's do."""
+    from chartsrv.flow_alerts import SCHEMA
+    path = tmp_path / "chart.db"
+    s = Store(path)
+    a = s.add_alert("ES", "flow", {"type": "big", "min": 50, "side": "any", "levels": []}, True, "")
+    s.add_event({"alert_id": a, "symbol": "ES", "ts": 1_000, "price": 7000.0, "message": "ES big buy: 60 at 7000.00"})
+    s.db.executescript(SCHEMA)
+    s.db.execute("INSERT INTO flow_hits (alert_id, symbol, type, at, t, side, price, text) VALUES (?, 'ES', 'big', 1000, 1000, 1, 7000.0, 'x')", (a,))
+    s.db.commit()
+    s.close()
+    wipe(path, False, [].append)
+    db = sqlite3.connect(path)
+    assert db.execute("SELECT COUNT(*) FROM flow_hits").fetchone()[0] == 1   # a dry run
+    backup = wipe(path, True, [].append)
+    assert db.execute("SELECT COUNT(*) FROM flow_hits").fetchone()[0] == 0
+    assert (counts(db)["alerts"], counts(db)["alert_events"]) == (1, 1)
+    assert sqlite3.connect(backup).execute("SELECT COUNT(*) FROM flow_hits").fetchone()[0] == 1
+
+
 def test_wipe_drops_the_settlements_worked_out_from_those_trades(tmp_path, monkeypatch):
     """A charted future's settlement worked out from the simulator's trades is saved in the settings: after the wipe
     NinjaTrader's published one counts, not the simulator's (which would stay, its window's own from the trades)."""

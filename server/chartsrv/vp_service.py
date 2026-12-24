@@ -22,7 +22,15 @@ what they built between requests (GET /api/vp/{prof|aavp|pvp}).
 
 The settings are the indicators' (nt_schema.json keys prof, aavp, pvp), saved for every device. A client that
 already holds the finished profiles (PVP) or sessions (SVP) of the same build names them in `have` and gets only
-what changed."""
+what changed.
+
+A stock charted from Interactive Brokers (a free-data chart, ext.py) has its history stored by ib_history.py: its
+AAVP and PVP are built the same way from it (ib_history.tiered: each New York day's 1-minute bars, else its 30-minute
+bars, else its daily bar, each bar's volume spread over its range), its trading day New York's date (the day from
+midnight there, as its chart's daily bars), its regular hours 08:30-15:00 CT. Each profile says which of those its
+period took ("tiers"), and the answer from when each was used ("tier_from"). Its SVP takes the 1-minute bars only,
+every minute from its bar (no trades are stored for it). Each answer for one says how its history stands ("ib":
+ib_history.status) and asks for it (ib_history.asked)."""
 import asyncio
 import bisect
 import hashlib
@@ -36,7 +44,8 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import sessions, vp, workers
+from . import roll_shift, sessions, vp, workers
+from .ib_history import latest_before, ny_day, ny_open, tiered
 from .sessions import CT, day_open, next_session_start, session_start, to_ct
 from .store import connect, iter_bars_1m
 from .studies import RthClock
@@ -53,8 +62,9 @@ SVP_MAX_SESSIONS = 100       # Sessions to retain at most (nt_schema.json)
 DAY_MS = 86_400_000
 SVP_CATCH_UP = 20_000        # at most this many trades (every symbol's) since the last request are read on the event loop
 MINUTES_CATCH_UP = 1_440     # AAVP/PVP: at most this many minutes since the last request are read on the event loop
+NY = ZoneInfo("America/New_York")
 ZONES = {"ExchangeTemplate": CT, "Central": CT, "Chart": CT,   # Chart: the chart's time zone when it names one (svp_zone)
-         "Eastern": ZoneInfo("America/New_York"), "UTC": ZoneInfo("UTC")}
+         "Eastern": NY, "UTC": ZoneInfo("UTC")}
 SCHEMA_SQL = "CREATE TABLE IF NOT EXISTS vp_cache (key TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID"
 
 
@@ -172,13 +182,29 @@ class MinuteSource:
         return (self.td, self.begin, b.t // MINUTE, float(b.l), float(b.h), float(b.v or 0), b.c >= b.o, b.t + MINUTE)
 
 
+class NyMinuteSource(MinuteSource):
+    """A stock's bar (ib_history.py): its trading day New York's date and its session from midnight there, so a day's
+    pre-market, regular hours and post-market (to 19:00 CT) are one day, as its chart's daily bar is. A 30-minute or
+    daily bar (ib_history.TierBar) ends its own length after its start."""
+
+    def args(self, b) -> tuple:
+        if self.end is None or b.t >= self.end or b.t < self.begin:
+            self.td = ny_day(b.t)
+            self.begin, self.end = ny_open(self.td), ny_open(self.td + timedelta(days=1))
+        return (self.td, self.begin, b.t // MINUTE, float(b.l), float(b.h), float(b.v or 0), b.c >= b.o,
+                b.t + getattr(b, "span", MINUTE))
+
+
 class MinuteState:
     """An AAVP or PVP series and how far it has been fed. Pickled to and from a worker for the first build."""
 
-    def __init__(self, series, hours=None):
+    def __init__(self, series, hours=None, roll=None, src: MinuteSource | None = None):
         self.series = series
         self.hours = hours      # an RTH chart's RthClock: only its regular hours' minutes, as NinjaTrader's series on its template
-        self.src = MinuteSource()
+        self.roll = roll        # roll_shift.BarShift (Shift At Roll): the old contract's minutes up by the roll's spread
+        self.roll_ok: dict = {}   # trading day -> its period began on the old contract (moved), not on an older one
+        self.src = src or MinuteSource()   # NyMinuteSource: a stock's (New York's trading days)
+        self.tier_from: dict | None = {} if isinstance(self.src, NyMinuteSource) else None   # a stock's: tier -> first bar
         self.pend_t = None      # open time of the last minute fed: read again next time (it may have been forming)
         self.last = None        # PVP: the profile being fed
         self.watch: list[tuple] = []        # PVP: (price, profile, level) of closed profiles' untouched levels ...
@@ -187,7 +213,11 @@ class MinuteState:
     def feed(self, bars):
         if getattr(self, "hours", None) is not None:
             bars = [b for b in bars if self.hours.day(b.t) is not None]
+        if getattr(self, "roll", None) is not None:
+            bars = self.roll.bars(bars, self._on_old)
         ser = self.series
+        if getattr(self, "tier_from", None) is not None:   # a stock's: which tiers each period took (ib_history)
+            bars = self._tiers(bars)
         if isinstance(ser, vp.AnchorSeries):
             for b in bars:
                 ser.upsert(*self.src.args(b))
@@ -196,6 +226,33 @@ class MinuteState:
         for b in bars:
             self.step(self.src.args(b))
             self.pend_t = b.t
+
+    def _tiers(self, bars):
+        """The bars as they come, each noted on the profile it went to (its "tiers": 1m, 30m, 1d) and, the first of its
+        tier, from when that tier was used (tier_from)."""
+        ser = self.series
+        for b in bars:
+            yield b
+            tier, p = getattr(b, "tier", "1m"), ser.current
+            if p is not None:
+                if not hasattr(p, "tiers"):
+                    p.tiers = set()
+                p.tiers.add(tier)
+            if tier not in self.tier_from or b.t < self.tier_from[tier]:
+                self.tier_from[tier] = b.t
+
+    def _on_old(self, t: int) -> bool:
+        """The minute's period (its anchor's or PVP period) began on the old contract, so it moves with the roll; one
+        that began before (a year's, or the month or week the roll before fell in) is left as it is, both contracts'
+        bars as charted."""
+        td = trading_day(session_start(t))
+        ok = self.roll_ok.get(td)
+        if ok is None:
+            ser = self.series
+            start = vp.anchor_window(td, ser.anchor)[0] if isinstance(ser, vp.AnchorSeries) \
+                else vp.period_window(td, ser.period, ser.multiple)[0]
+            ok = self.roll_ok[td] = day_open(start) >= self.roll.since
+        return ok
 
     def step(self, a: tuple):
         """A PVP's minute (MinuteSource.args) as its OnBarUpdate takes it, then ObserveTouches with that minute."""
@@ -241,6 +298,12 @@ class MinuteState:
 def build_minutes(db_path, symbol: str, state: MinuteState, since: int, before: int) -> MinuteState:
     """Worker job: the series fed every stored minute in [since, before)."""
     state.feed(iter_bars_1m(db_path, symbol, since, before))
+    return state
+
+
+def build_tiered(db_path, symbol: str, state: MinuteState, since: int, before: int) -> MinuteState:
+    """Worker job: a stock's series fed its stored bars in [since, before), each day from its finest tier."""
+    state.feed(tiered(db_path, symbol, since, before))
     return state
 
 
@@ -446,7 +509,8 @@ def minute_json(p: vp.MinuteProfile, rows: bool = True) -> dict | None:
     s = p.snapshot()
     if not s["rows"]:
         return None
-    return {"start": p.start_chart, "last": p.last_chart, "first": p.first_loaded, "closed": p.closed,
+    tiers = {"tiers": [t for t in ("1m", "30m", "1d") if t in p.tiers]} if hasattr(p, "tiers") else {}   # a stock's
+    return {**tiers, "start": p.start_chart, "last": p.last_chart, "first": p.first_loaded, "closed": p.closed,
             "touch": getattr(p, "touch", {}),
             "window": [p.window[0].isoformat(), p.window[1].isoformat()],
             "rows": [[r[0], r[1], _r(r[2]), _r(r[3])] for r in s["rows"]],
@@ -500,6 +564,13 @@ class VpService:
         from .indicators import defaults
         return {**defaults(kind), **(self.m.ind.overrides.get(kind, {}) if given is None else given)}
 
+    def _inst(self, symbol: str):
+        """The instrument, or for a stock charted from IBKR its stand-in (ib_history.Stock: tick_size, rth); None."""
+        inst = self.m.instruments.get(symbol)
+        if inst is None and getattr(self.m, "ibhist", None) is not None:
+            inst = self.m.ibhist.spec(symbol)
+        return inst
+
     def forget(self, symbol: str):
         """The symbol's history changed (a gap fill): everything built from it goes. A request still building from
         the old history answers under its old build key and keeps nothing."""
@@ -549,44 +620,70 @@ class VpService:
             del self.entries[k]
         return e
 
+    def roll(self, symbol: str, s: dict, until: int | None = None) -> "roll_shift.BarShift | None":
+        """The symbol's last roll, for a profile with Shift At Roll on (the default), once its spread is known. A stock
+        has none, and neither has bar replay's clock (until) before the roll: its bars are the old contract's own."""
+        if not s.get("ShiftAtRoll", True) or symbol not in self.m.instruments:
+            return None
+        rs = getattr(self.m, "roll_shift", None)
+        if rs is not None:
+            rs.last(symbol)   # a roll from before Roll shift was added: recorded from what the server kept
+        r = roll_shift.bar_shift(self.m.store, symbol)
+        return r if r is None or r.seen(until) else None
+
     def build_key(self, key: tuple, gen: int) -> str:
         """Names a build (its settings, the symbol's history and this server run): what a client's `have` refers to."""
         return hashlib.sha1(repr((key, gen, self.boot)).encode()).hexdigest()[:12]
 
     async def get(self, kind: str, symbol: str, key: str = "", have: set[int] = frozenset(), given: dict | None = None,
                   until: int | None = None, rid: str = "", rth: bool = False, chart_tz: str = "",
-                  nodev: set[int] = frozenset()) -> dict:
+                  nodev: set[int] = frozenset(), perbar: bool = True, roll_at: int | None = None) -> dict:
         """key and have: the build the client holds profiles of, and the starts of its finished ones. given: the
         settings the chart uses, if not the saved ones. until: bar replay's clock, the profiles as they stood then (to
         its minute): built apart from the live ones (and from another replaying chart's: rid names the chart),
         carried forward as the replay plays and built again if it goes back. rth: an RTH chart's (its regular hours'
         minutes or trades). chart_tz: the chart's time zone, SVP's on Session time zone Chart. nodev: SVP's held
-        sessions without their per-bar values yet (sent with them when they are ready)."""
+        sessions without their per-bar values yet (sent with them when they are ready). perbar=False: SVP's without any
+        per-bar values, and none worked out (for the levels alone). roll_at: the moment whose contract counts, when it is
+        not until's (a profile as at the last close, on today's contract's prices)."""
         s = self.settings(kind, given)
-        tick = self.m.instruments[symbol].tick_size
+        roll = self.roll(symbol, s, until if roll_at is None else roll_at)   # Shift At Roll
+        ext = symbol not in self.m.instruments   # a stock charted from IBKR (ib_history.py)
+        if ext:
+            self.m.ibhist.asked(symbol, kind, s)
+        tick = self._inst(symbol).tick_size
         base = {"kind": kind, "symbol": symbol, "tick": tick}
         if kind == "prof":
-            return {**base, **await self._svp(symbol, s, tick, key, have, until, rid, rth, chart_tz, nodev)}
-        return {**base, **await self._minutes(kind, symbol, s, tick, key, have, until, rid, rth)}
+            out = {**base, **await self._svp(symbol, s, tick, key, have, until, rid, rth, chart_tz, nodev, perbar, roll)}
+        else:
+            out = {**base, **await self._minutes(kind, symbol, s, tick, key, have, until, rid, rth, roll)}
+        if ext:
+            out["ib"] = self.m.ibhist.status(symbol)
+        return out
 
     # --- AAVP / PVP ------------------------------------------------------------------------------------------------
     async def _minutes(self, kind: str, symbol: str, s: dict, tick: float, held: str, have, until: int | None = None,
-                       rid: str = "", rth: bool = False) -> dict:
+                       rid: str = "", rth: bool = False, roll=None) -> dict:
         rows = (s["RowsLayout"] == "NumberOfRows", s["RowSize"], float(s["ValueAreaPercent"]), s["ValueAreaMethod"] == "AtLeastTarget")
-        inst_rth = getattr(self.m.instruments.get(symbol), "rth", None) if rth else None
+        ext = symbol not in self.m.instruments   # a stock: IBKR's bars (ib_history), its days New York's
+        inst_rth = getattr(self._inst(symbol), "rth", None) if rth else None
         hours = RthClock(inst_rth) if inst_rth else None   # an RTH chart: its regular hours' minutes only
+        src = NyMinuteSource if ext else MinuteSource
         if kind == "aavp":
-            key = (kind, symbol, s["AnchorPeriod"], *rows, bool(hours))
-            make = lambda: MinuteState(vp.AnchorSeries(s["AnchorPeriod"], tick, *rows), hours)   # noqa: E731
+            key = (kind, symbol, s["AnchorPeriod"], *rows, bool(hours), roll and roll.key())
+            make = lambda: MinuteState(vp.AnchorSeries(s["AnchorPeriod"], tick, *rows), hours, roll, src())   # noqa: E731
         else:
-            key = (kind, symbol, s["Period"], s["PeriodMultiplier"], s["ProfilesToKeep"], *rows, bool(hours))
-            make = lambda: MinuteState(vp.PeriodicSeries(s["Period"], s["PeriodMultiplier"], s["ProfilesToKeep"], tick, *rows), hours)   # noqa: E731
+            key = (kind, symbol, s["Period"], s["PeriodMultiplier"], s["ProfilesToKeep"], *rows, bool(hours), roll and roll.key())
+            make = lambda: MinuteState(vp.PeriodicSeries(s["Period"], s["PeriodMultiplier"], s["ProfilesToKeep"], tick, *rows), hours, roll, src())   # noqa: E731
         if until is not None:
             key = (*key, "replay", rid)
         e = self._entry(key, make)
         async with e.lock:
             m = self.m
-            split, live = m.recent_minutes(symbol) if until is None else m.recent_minutes(symbol, until)
+            if ext:   # every stored bar (IBKR's forming minute too: read again next time, it may have changed)
+                split, live = (until // MINUTE * MINUTE if until is not None else (m.ibhist.now() // MINUTE + 1) * MINUTE), []
+            else:
+                split, live = m.recent_minutes(symbol) if until is None else m.recent_minutes(symbol, until)
             st = e.state
             if until is not None and e.ready and (st.pend_t is None or until // MINUTE * MINUTE <= st.pend_t):   # went back
                 st = e.state = make()
@@ -594,9 +691,13 @@ class VpService:
                 e.builds += 1
             if not e.ready:
                 t0 = time.perf_counter()
-                since = self._first_minute(kind, symbol, s, split)
-                st = e.state = await workers.run("chart", build_minutes, m.store.path, symbol, st, since, split)
-                first = m.store.db.execute("SELECT 1 FROM bars_1m WHERE symbol=? AND t<? LIMIT 1", (symbol, since)).fetchone() is None
+                since = self._first_minute(kind, symbol, s, split, ext)
+                st = e.state = await workers.run("chart", build_tiered if ext else build_minutes, m.store.path, symbol, st,
+                                                 since, split)
+                if ext:   # nothing of any tier before
+                    first = latest_before(m.store.db, symbol, since) is None
+                else:
+                    first = m.store.db.execute("SELECT 1 FROM bars_1m WHERE symbol=? AND t<? LIMIT 1", (symbol, since)).fetchone() is None
                 ser = st.series
                 profiles = [ser.current] if kind == "aavp" else ser.profiles
                 if profiles and profiles[0] is not None:
@@ -605,36 +706,47 @@ class VpService:
                 log.info("%s %s built in %.1fs", kind.upper(), symbol, time.perf_counter() - t0)
             elif st.pend_t is not None and split - st.pend_t > MINUTES_CATCH_UP * MINUTE:
                 # nobody asked for a while (the page was hidden, or on other symbols): the minutes since, in a worker
-                st = e.state = await workers.run("chart", build_minutes, m.store.path, symbol, st, st.pend_t, split)
+                st = e.state = await workers.run("chart", build_tiered if ext else build_minutes, m.store.path, symbol,
+                                                 st, st.pend_t, split)
             else:
-                st.feed(iter_bars_1m(m.store.path, symbol, st.pend_t if st.pend_t is not None else split, split))
+                since = st.pend_t if st.pend_t is not None else split
+                st.feed(tiered(m.store.path, symbol, since, split) if ext else iter_bars_1m(m.store.path, symbol, since, split))
             st.feed(live)
             ser = st.series
+            tiers = {"tier_from": dict(st.tier_from)} if getattr(st, "tier_from", None) is not None else {}
             if kind == "aavp":
                 return {"profile": minute_json(ser.current) if ser.current else None,
                         "first_td": ser.first_td.isoformat() if ser.first_td else None,
-                        "last_td": ser.last_td.isoformat() if ser.last_td else None}
+                        "last_td": ser.last_td.isoformat() if ser.last_td else None, **tiers}
             bk = self.build_key(key, (e.gen, e.builds))
             have = have if held == bk else ()
-            return {"key": bk, "profiles": [j for p in ser.profiles if (j := minute_json(p, not (p.closed and p.start_chart in have)))]}
+            return {"key": bk, **tiers,
+                    "profiles": [j for p in ser.profiles if (j := minute_json(p, not (p.closed and p.start_chart in have)))]}
 
-    def _first_minute(self, kind: str, symbol: str, s: dict, split: int) -> int:
+    def _first_minute(self, kind: str, symbol: str, s: dict, split: int, ny: bool = False) -> int:
         """Where a new series starts reading: the open of its anchor period (AAVP), or of the oldest of the
-        ProfilesToKeep periods with stored minutes (PVP), from the trading day of the latest stored minute."""
+        ProfilesToKeep periods with stored minutes (PVP), from the trading day of the latest stored minute. ny: a
+        stock's, its days New York's (NyMinuteSource)."""
         db = self.m.store.db
-        row = db.execute("SELECT MAX(t) FROM bars_1m WHERE symbol=? AND t<?", (symbol, split)).fetchone()
-        td = trading_day(session_start(row[0] if row and row[0] is not None else split))
+        td_of = ny_day if ny else (lambda t: trading_day(session_start(t)))
+        open_of = ny_open if ny else day_open
+        if ny:   # a stock: its latest bar of any tier (ib_history)
+            latest = lambda t: latest_before(db, symbol, t)   # noqa: E731
+        else:
+            latest = lambda t: db.execute("SELECT MAX(t) FROM bars_1m WHERE symbol=? AND t<?", (symbol, t)).fetchone()[0]   # noqa: E731
+        last = latest(split)
+        td = td_of(last if last is not None else split)
         if kind == "aavp":
-            return day_open(vp.anchor_window(td, s["AnchorPeriod"])[0])
+            return open_of(vp.anchor_window(td, s["AnchorPeriod"])[0])
         w = vp.period_window(td, s["Period"], s["PeriodMultiplier"])
         for _ in range(s["ProfilesToKeep"] - 1):
             # the period of the latest minute stored before this one: a weekend, a holiday or a stretch with nothing
             # stored makes no profile, so it is not one of those kept
-            row = db.execute("SELECT MAX(t) FROM bars_1m WHERE symbol=? AND t<?", (symbol, day_open(w[0]))).fetchone()
-            if row[0] is None:
+            last = latest(open_of(w[0]))
+            if last is None:
                 break
-            w = vp.period_window(trading_day(session_start(row[0])), s["Period"], s["PeriodMultiplier"])
-        return day_open(w[0])
+            w = vp.period_window(td_of(last), s["Period"], s["PeriodMultiplier"])
+        return open_of(w[0])
 
     # --- SVP --------------------------------------------------------------------------------------------------------
     def _windows(self, symbol: str, s: dict, now: int, replay: bool = False, zw: ZoneWindows | None = None,
@@ -674,12 +786,13 @@ class VpService:
         return out[::-1]
 
     async def _svp(self, symbol: str, s: dict, tick: float, held: str, have, until: int | None = None, rid: str = "",
-                   rth: bool = False, chart_tz: str = "", nodev=frozenset()) -> dict:
+                   rth: bool = False, chart_tz: str = "", nodev=frozenset(), perbar: bool = True, roll=None) -> dict:
         """rth: an RTH chart's, from what traded in its regular hours (NinjaTrader's tick series on its RTH template).
         chart_tz: the chart's time zone (IANA), the window's with Session time zone on Chart. nodev: of the held finished
-        sessions, those the client has no per-bar values of."""
+        sessions, those the client has no per-bar values of. perbar=False: no per-bar values. roll: Shift At Roll, the old
+        contract's sessions up by the roll's spread."""
         m = self.m
-        inst = m.instruments.get(symbol)
+        inst = self._inst(symbol)   # (a stock's stand-in: its regular hours)
         own = inst.rth if inst is not None else None
         tz = svp_zone(s, chart_tz)
         if inst is not None:   # its own hours (Use Instrument Hours)
@@ -699,13 +812,15 @@ class VpService:
         async with e.lock:
             m.flush_for_read()
             dv = m.store.data_version()   # another program's commits (an import) from here on: see below
-            now, max_rowid = int(time.time() * 1000), m.store.max_tick_rowid()
+            # (a stock's clock: its history's, ib_history)
+            now = m.ibhist.now() if symbol not in m.instruments else int(time.time() * 1000)
+            max_rowid = m.store.max_tick_rowid()
             if replay:
                 now = min(now, until // MINUTE * MINUTE)
             windows = self._windows(symbol, s, now, replay, zw, tz, hours)
             tpr, pct, at_least = s["TicksPerRow"], float(s["ValueAreaPercent"]), s["ValueAreaMethod"] == "AtLeastTarget"
             sk = (tpr, pct, at_least)
-            bk = self.build_key((*key, tpr, pct, at_least, s["SessionsToKeep"]), e.gen)
+            bk = self.build_key((*key, tpr, pct, at_least, s["SessionsToKeep"], roll and roll.key()), e.gen)
             have, nodev = (have, nodev) if held == bk else ((), ())
             tail = f"|rth{rth_hours[0]}-{rth_hours[1]}" if rth_hours else ""
             ckey = lambda b, en: f"svp2|{symbol}|{b}|{en}|{tick!r}{tail}"   # noqa: E731
@@ -777,16 +892,17 @@ class VpService:
             # read again from storage in a worker (its minutes are kept nowhere: a busy session's are a megabyte), newest
             # first, the next answers having them; the live ones' carried forward here
             devs, dev_to = {}, {}
-            want = [w for w in windows if w not in live_w and (w in done or w[0] in nodev)]
+            want = [w for w in windows if w not in live_w and (w in done or w[0] in nodev)] if perbar else []
             for w in want:
                 row = m.store.db.execute("SELECT data FROM vp_cache WHERE key=?", (dkey(*w),)).fetchone()
                 if row:
                     devs[w] = json.loads(row[0])["dev"]
             need = [w for w in want if w not in devs]
-            e.dev_want = sk   # a task on another setting stops after its session in hand
+            if perbar:
+                e.dev_want = sk   # a task on another setting stops after its session in hand
             if need and (e.dev_task is None or e.dev_task.done()):
                 e.dev_task = asyncio.create_task(self._svp_devs(e, symbol, need, max_rowid, tick, rth_hours, sk, dkey, dv))
-            for w, st in live.items():
+            for w, st in live.items() if perbar else ():
                 cd = st.devs.get(sk)
                 if cd is None:
                     cd = st.devs[sk] = await workers.run("chart", _dev_upto, st.mins, tick, *sk, now)
@@ -796,14 +912,22 @@ class VpService:
             for w in windows:
                 b, en = w
                 if w not in live_w and b in have:
-                    out.append({"start": b, "same": True, **({"dev": devs[w]} if b in nodev and w in devs else {})})
+                    dev = devs.get(w)
+                    if dev is not None and roll is not None and roll.covers(b) and roll.covers(en - 1):
+                        dev = [[x[0], *(v + roll.spread if v is not None else v for v in x[1:])] for x in dev]
+                    out.append({"start": b, "same": True, **({"dev": dev} if b in nodev and dev is not None else {})})
                     continue
                 st = live.get(w)
                 d = {"ticks": st.ticks, "last": st.last, "approx": st.approx} if st is not None else done.get(w)
-                if d and (j := svp_json(d["ticks"], b, en, d["last"], tick, tpr, pct, at_least, d["approx"])):
+                moved = roll is not None and roll.covers(b) and roll.covers(en - 1)   # a session of the old contract's
+                n = round(roll.spread / tick) if moved else 0
+                ticks = {k + n: v for k, v in d["ticks"].items()} if d and n else (d["ticks"] if d else None)
+                if d and (j := svp_json(ticks, b, en, d["last"], tick, tpr, pct, at_least, d["approx"])):
                     j["done"] = w not in live_w
+                    if n:
+                        j["rolled"] = roll.spread
                     if w in devs:
-                        j["dev"] = devs[w]
+                        j["dev"] = [[x[0], *(v + roll.spread if v is not None else v for v in x[1:])] for x in devs[w]] if n else devs[w]
                         if w in dev_to:
                             j["dev_to"] = dev_to[w]   # its minutes so far: the values after them are its latest
                     out.append(j)

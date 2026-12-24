@@ -16,7 +16,7 @@ import re
 import time
 from datetime import timedelta
 
-from . import amt
+from . import amt, ibkr_rule
 from . import watchlists as wl
 from .amt_runner import ct
 from .bars import parse_spec
@@ -184,6 +184,8 @@ async def formula_bars(market, expr: str, spec: str, rth: bool = True) -> dict:
     if series and spec not in FRED_SPECS:
         raise ValueError(f"a formula with an economic series is daily or longer: {', '.join(FRED_SPECS)}")
 
+    ibkr = []   # the parts whose bars are Interactive Brokers data (ibkr_rule.py)
+
     async def one(name: str) -> tuple[list[dict], dict]:
         root = live_root(name, market.instruments)
         try:
@@ -195,8 +197,12 @@ async def formula_bars(market, expr: str, spec: str, rth: bool = True) -> dict:
                 if entry.error:
                     raise ValueError(entry.error)
                 entry.idle_since = time.monotonic()
+                if ibkr_rule.trades(market, root):
+                    ibkr.append(name)
                 return [b.to_dict() for b in entry.series.bars], {**CME, "rth": list(inst.rth) if inst.rth else None}
             got = await market.ext.bars(name, spec, rth)
+            if got.get("ibkr"):
+                ibkr.append(name)
             return got["bars"], got["exchange"]
         except ValueError as e:   # (a part's source not answering stays a passing failure)
             raise (SourceDown if isinstance(e, SourceDown) else ValueError)(f"{name}: {e}") from None
@@ -218,5 +224,5 @@ async def formula_bars(market, expr: str, spec: str, rth: bool = True) -> dict:
             b[k] = round(b[k], dec)
     return {"symbol": expr, "spec": spec, "source": "formula", "name": expr, "type": "formula", "decimals": dec,
             "tick": round(10 ** -dec, dec), "specs": list(FRED_SPECS if series else YAHOO_SPECS), "bars": bars,
-            "feed": "", "exchange": got[0][1], "custom": not series, "parts": names,
+            "feed": "", "exchange": got[0][1], "custom": not series, "parts": names, "ibkr": bool(ibkr),
             "line": all(n.startswith(("FRED:", "EIA:", "DATA:")) for n in names)}   # values only: a line

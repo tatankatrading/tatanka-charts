@@ -206,24 +206,130 @@ class ProfilePrimitive {
   update() { if (this.p) this.p.requestUpdate(); }
 }
 
-// Anchored VWAP from bar data: cumulative typical price (h+l+c)/3 x volume from the anchor bar on. The anchor is a bar's
-// open on any timeframe: on a longer one, the bar it falls in (time bars, periodMs long, or to periodMs(bar) when that
-// is a function: where the bar really ends, an RTH chart's at the RTH close), not the next one; the next one when the
-// bar before ended first (a session break, the night), or on bars of no fixed length.
-function anchoredVwap(bars, anchorMs, timeOf, periodMs = 0) {
+// Anchored VWAP, as TradingView's: the source x volume summed from the anchor bar on, over the volume, and with it the
+// volume-weighted standard deviation of the source about that running VWAP (TradingView's ta.vwap, what its bands are
+// made from), each bar's as of its close. The source is hlc3 (TradingView's default), close, ohlc4 or hl2. The sums
+// are taken from the first bar's price, as the server's session VWAP takes them (studies.py Vwap): a square of ES's
+// 6,800 holds the variance only in its last digits.
+const AV_SOURCES = { hlc3: (b) => (b.h + b.l + b.c) / 3, close: (b) => b.c, ohlc4: (b) => (b.o + b.h + b.l + b.c) / 4, hl2: (b) => (b.h + b.l) / 2 };
+class AnchoredVwapRun {
+  constructor(src = 'hlc3') { this.f = AV_SOURCES[src] || AV_SOURCES.hlc3; this.ref = null; this.v = 0; this.pv = 0; this.p2v = 0; }
+  step(b, commit = true) {   // [VWAP, standard deviation] as of this bar, or null before any volume
+    const p = this.f(b), ref = this.ref ?? p, x = p - ref, v = this.v + b.v, pv = this.pv + x * b.v, p2v = this.p2v + x * x * b.v;
+    if (commit) Object.assign(this, { ref, v, pv, p2v });
+    if (!(v > 0)) return null;
+    const m = pv / v;
+    return [ref + m, Math.sqrt(Math.max(p2v / v - m * m, 0))];
+  }
+}
+// A VWAP's band: k times its basis away (below for k < 0). The basis is the standard deviation, or for TradingView's
+// Percentage bands 1% of the VWAP (a multiplier of 1 is 1%). The session and RTH VWAP's bands are the first kind.
+const vwapBasis = (m, sd, pct) => (pct ? m / 100 : sd);
+const vwapBand = (m, basis, k) => m + k * basis;
+// The bar an anchor starts on. The anchor is a bar's open on any timeframe: on a longer one, the bar it falls in (time
+// bars, periodMs long, or to periodMs(bar) when that is a function: where the bar really ends, an RTH chart's at the RTH
+// close), not the next one; the next one when the bar before ended first (a session break, the night), or on bars of
+// no fixed length. -1: no bar at or after it.
+function anchoredStart(bars, anchorMs, periodMs = 0) {
   let i0 = barIndexTo(bars, anchorMs);
   const end = (b) => (typeof periodMs === 'function' ? periodMs(b) : b.t + periodMs);
   if (i0 < 0 || end(bars[i0]) <= anchorMs) i0 = barIndexFrom(bars, anchorMs);
-  if (i0 < 0) return [];
-  const out = [];
-  let pv = 0, v = 0;
+  return i0;
+}
+// Its points from the anchor bar on: { time, value, sd } (just { time } before any volume).
+function anchoredVwap(bars, anchorMs, timeOf, periodMs = 0, src = 'hlc3') {
+  const i0 = anchoredStart(bars, anchorMs, periodMs), run = new AnchoredVwapRun(src), out = [];
+  if (i0 < 0) return out;
   for (let i = i0; i < bars.length; i++) {
-    const b = bars[i];
-    pv += ((b.h + b.l + b.c) / 3) * b.v;
-    v += b.v;
-    out.push(v > 0 ? { time: timeOf(b), value: pv / v } : { time: timeOf(b) });
+    const b = bars[i], x = run.step(b);
+    out.push(x ? { time: timeOf(b), value: x[0], sd: x[1] } : { time: timeOf(b) });
   }
   return out;
+}
+// What a VWAP draws beside its lines: the fill between each band pair shown (behind everything else), and an anchored
+// VWAP the ▲ under its anchor bar (a drag moves it: app.js) and its name right of the last bar. getState: [{ i0, vals
+// ([VWAP, basis, its period] per bar from i0, or null), fills [{ k, color }], color, marker, name, bg: behind the name }],
+// bar indexes on the chart's bars. A fill stops where there is no value (the RTH VWAP at night) and where the period
+// changes (a session VWAP's next session): the VWAP starts over there.
+class AnchoredVwapPrimitive {
+  constructor(getState, lowAt) {
+    this.getState = getState;
+    this.lowAt = lowAt;   // a bar's low by index: where its ▲ goes
+    this.p = null;
+    const view = (z, draw) => ({ zOrder: () => z, renderer: () => (this.p ? { draw: (t) => t.useMediaCoordinateSpace((sc) => draw(sc.context, sc.mediaSize)) } : null) });
+    this.views = [view('bottom', (ctx) => this.drawFills(ctx)), view('top', (ctx, size) => this.drawMarks(ctx, size))];
+  }
+  span(n) {   // the bars in view, one either side
+    const r = this.p.chart.timeScale().getVisibleLogicalRange();
+    return r ? [Math.max(0, Math.floor(r.from) - 1), Math.min(n - 1, Math.ceil(r.to) + 1)] : null;
+  }
+  drawFills(ctx) {
+    const ts = this.p.chart.timeScale(), Y = (v) => this.p.series.priceToCoordinate(v);
+    for (const a of this.getState() || []) {
+      if (!a.fills.length || !a.vals.length) continue;
+      const sp = this.span(a.i0 + a.vals.length);
+      if (!sp) continue;
+      const j0 = Math.max(a.i0, sp[0]), j1 = sp[1];
+      for (const f of a.fills) {
+        let up = [], dn = [], period;
+        ctx.fillStyle = f.color;
+        const flush = () => {   // the stretch so far as one shape
+          if (up.length >= 2) {
+            ctx.beginPath();
+            up.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+            for (let i = dn.length - 1; i >= 0; i--) ctx.lineTo(dn[i][0], dn[i][1]);
+            ctx.closePath();
+            ctx.fill();
+          }
+          up = []; dn = [];
+        };
+        for (let i = j0; i <= j1; i++) {
+          const v = a.vals[i - a.i0], x = ts.logicalToCoordinate(i);
+          if (!v) { flush(); continue; }
+          if (v[2] !== period) { flush(); period = v[2]; }
+          if (x == null) continue;
+          const yu = Y(vwapBand(v[0], v[1], f.k)), yd = Y(vwapBand(v[0], v[1], -f.k));
+          if (yu == null || yd == null) continue;
+          up.push([x, yu]); dn.push([x, yd]);
+        }
+        flush();
+      }
+    }
+  }
+  // The ▲'s tip, in the pane, or null (its bar not in view, the anchor before the bars loaded)
+  markerAt(a) {
+    if (!a.marker || !this.p) return null;
+    const x = this.p.chart.timeScale().logicalToCoordinate(a.i0), y = this.p.series.priceToCoordinate(this.lowAt(a.i0));
+    return x == null || y == null ? null : { x, y: y + 4 };
+  }
+  drawMarks(ctx, size) {
+    const ts = this.p.chart.timeScale();
+    ctx.save();
+    ctx.font = `11px ${NUM_FONT}`;
+    ctx.textBaseline = 'middle';
+    for (const a of this.getState() || []) {
+      const m = this.markerAt(a);
+      if (m && m.x > -10 && m.x < size.width + 10) {
+        ctx.fillStyle = a.color;
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(m.x - 5, m.y + 9); ctx.lineTo(m.x + 5, m.y + 9); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      }
+      const v = a.vals.at(-1), x = ts.logicalToCoordinate(a.i0 + a.vals.length - 1), y = v && this.p.series.priceToCoordinate(v[0]);
+      if (!a.name || x == null || y == null) continue;
+      const w = ctx.measureText(a.name).width;   // right of the last bar; with no room there, over the line's end
+      const [tx, ty] = x + 8 + w <= size.width - 2 ? [x + 8, y] : [Math.max(2, Math.min(x, size.width - 2) - w), y - 10];
+      if (a.bg) { ctx.fillStyle = a.bg; ctx.fillRect(tx - 3, ty - 7, w + 6, 14); }   // the chart's background behind it: readable over the bars
+      ctx.fillStyle = a.color;
+      ctx.fillText(a.name, tx, ty);
+    }
+    ctx.restore();
+  }
+  attached(p) { this.p = p; }
+  detached() { this.p = null; }
+  paneViews() { return this.views; }
+  update() { if (this.p) this.p.requestUpdate(); }
 }
 
 /* ---- Tatanka AMT Toolkit drawing: a port of the NinjaTrader OnRender (lines, zones, single prints,
@@ -430,10 +536,81 @@ function tpoLine(ctx, x1, x2, y, color, width, dashed) {
   ctx.setLineDash([]);
 }
 
+// This app's width settings (the NinjaTrader TPO Profile has none), drawing only: [min, max, default] as nt_schema.json.
+// One out of range or missing (an older server's schema) draws as its default: one bar a letter, as NinjaTrader.
+const TPO_WIDTH = { LetterWidthBars: [0.1, 50, 1], ProfileWidthPercent: [10, 300, 100], BlockMinutes: [5, 240, 30] };
+// Chart bars per letter column. Bars: Letter Width (Bars). Percent: a letter is that percent of its own block's time
+// (d.block, the Block Size the letters were made with), so at 100 a row of every letter of the session spans the session.
+function tpoBarsPerLetter(o, d) {
+  const num = (n, v) => { const [lo, hi, def] = TPO_WIDTH[n]; return typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : def; };
+  if (o.WidthMode !== 'Percent') return num('LetterWidthBars', o.LetterWidthBars);
+  return num('ProfileWidthPercent', o.ProfileWidthPercent) / 100 * num('BlockMinutes', d.block ?? o.BlockMinutes) * 60_000 / d.col;
+}
+
+// ---- the stats under a profile and its 50% line: this app's own (the NinjaTrader TPO Profile has neither) ----------
+// The stats lines: [setting, label, the answer's stat]; Δ HL is the high minus the low (tpoHl), in points and ticks.
+const TPO_STATS = [['StatsVolume', 'Σ Vol', 'v'], ['StatsDeltaVolume', 'Δ Vol', 'dv'], ['StatsTrades', 'Σ NT', 'n'],
+  ['StatsDeltaTrades', 'Δ NT', 'dn'], ['StatsRange', 'Δ HL', 'hl']];
+const TPO_HB = { color: '#ffa500', width: [1, 4, 1], label: 'HB 50%' };   // the 50% line's defaults, as nt_schema.json
+const tpoStatsOn = (o) => !!o && o.ShowStats !== false && TPO_STATS.some(([k]) => o[k] !== false);
+// 438K, -3.7K, 1.23M: three significant digits, at most one decimal in thousands and two in millions
+const tpoSig = (x, most) => Number(x.toFixed(Math.max(0, Math.min(most, 2 - Math.floor(Math.log10(x))))));
+function tpoAbbr(n) {
+  const a = Math.abs(Math.round(n)), sign = n < 0 && a ? '-' : '';
+  if (a < 1000) return `${sign}${a}`;
+  const k = tpoSig(a / 1e3, 1);
+  return k < 1000 ? `${sign}${k}K` : `${sign}${tpoSig(a / 1e6, 2)}M`;
+}
+// The poll's answer for the developing profile (/api/tpo/live: s.live), when it is of this profile's window and no
+// older than the answer the profile is from; else null.
+const tpoLiveOf = (s, p) => (p.live && p.win && s.live?.win && s.live.win[0] === p.win[0] && s.live.win[1] === p.win[1]
+  && (s.live.at ?? 0) >= (s.tpo?.at ?? 0) ? s.live : null);
+// A profile's high and low, [high, low] (null: the answer has none, as an older server's). The developing profile's
+// move as it trades: the newer poll's, and the chart's own bars in its window (its forming bar's high and low now).
+function tpoHl(s, p) {
+  const hl = tpoLiveOf(s, p)?.hl ?? p.hl;
+  if (!hl || !p.live || !p.win || !s.bars?.length) return hl ?? null;
+  let [hi, lo] = hl;
+  for (let i = s.bars.length - 1; i >= 0 && s.bars[i].t >= p.win[0]; i--) {
+    const b = s.bars[i];
+    if (b.t < p.win[1]) { if (b.h > hi) hi = b.h; if (b.l < lo) lo = b.l; }
+  }
+  return [hi, lo];
+}
+// The stats block's lines, [text, color], in order: the ones switched on of the profile's stats (the developing
+// profile's: the newer poll's). Δ lines in the chart's up and down colors by their sign (s.up, s.down), the others in
+// text: n/a where the data isn't there, ≈ where it is approximate (tpo_service.window_stats).
+function tpoStatLines(s, p, o, text) {
+  const st = tpoLiveOf(s, p)?.stats ?? p.stats;
+  if (!st || !tpoStatsOn(o)) return [];
+  const up = s.up || '#00b4ff', down = s.down || '#ff5252', out = [];
+  for (const [k, label, key] of TPO_STATS) {
+    if (o[k] === false) continue;
+    if (key === 'hl') {
+      const hl = tpoHl(s, p);
+      if (!hl) continue;
+      const r = hl[0] - hl[1];
+      out.push([`${label}: ${s.fmt ? s.fmt(r) : r}${s.tick ? ` (${Math.round(r / s.tick)})` : ''}`, text]);
+      continue;
+    }
+    const v = st[key];
+    const shown = v == null ? 'n/a' : `${st.approx?.includes(key) ? '≈' : ''}${tpoAbbr(v)}`;
+    out.push([`${label}: ${shown}`, label[0] === 'Δ' && v ? (v > 0 ? up : down) : text]);
+  }
+  return out;
+}
+// The 50% line's width and dash (Solid, Dashed or Dotted, as Gap Analysis draws them); out of range: the defaults.
+function tpoHbStroke(o) {
+  const [lo, hi, def] = TPO_HB.width, w = Number.isInteger(o.HalfbackWidth) && o.HalfbackWidth >= lo && o.HalfbackWidth <= hi ? o.HalfbackWidth : def;
+  return { w, dash: o.HalfbackStyle === 'Solid' ? [] : o.HalfbackStyle === 'Dotted' ? [w, 2 * w] : [2 * w, 2 * w] };
+}
+const tpoHbColor = (o) => (/^#[0-9a-f]{6}$/i.test(o.HalfbackColor || '') ? o.HalfbackColor : TPO_HB.color);
+
 function drawTpo(ctx, size, chart, series, s) {
   const d = s.tpo;
   if (!d || !d.profiles.length || !s.bars.length) return;
-  const W = size.width, H = size.height, o = s.set, col = d.col;
+  // a letter column is colMs wide: col (one chart bar) times the width settings' bars; X Offset is in x0, whole bars
+  const W = size.width, H = size.height, o = s.set, colMs = d.col * tpoBarsPerLetter(o, d);
   const ts = chart.timeScale();
   // NinjaTrader's GetXByTime and GetYByValue return whole pixels: boxes abut without seams
   const X = (ms) => { const x = amtTimeX(ts, s.bars, ms, s.periodMs); return x == null ? null : Math.round(x); };
@@ -448,8 +625,16 @@ function drawTpo(ctx, size, chart, series, s) {
   ctx.textBaseline = 'middle';
   for (const p of d.profiles) {
     const xs = [];
-    const cx = (j) => xs[j] ?? (xs[j] = X(p.x0 + j * col));
-    const xL = cx(0), xEnd = X(Math.max(p.poc_end, p.x0 + p.cols * col));
+    const cx = (j) => xs[j] ?? (xs[j] = X(p.x0 + j * colMs));
+    // the POC line runs cols columns (the value area too); an extended one (poc_ext; an older server's has none) to the
+    // server's end, never short of the letters. Extend VAH/VAL (this app's own, drawing only): the value area lines to
+    // where the server ends a line carried on through the next session (ext_end: an extended POC's poc_end)
+    const end = p.x0 + p.cols * colMs, pocEnd = p.poc_ext ? Math.max(end, p.poc_end) : end;
+    const vaEnd = p.va && o.ExtendVa === true && p.ext_end != null ? Math.max(end, p.ext_end) : end;
+    // the 50% line (this app's own): as far as the POC's own line, with Extend 50% Line to where an extension ends
+    const hl = o.ShowHalfback !== false ? tpoHl(s, p) : null;
+    const hbEnd = hl && o.ExtendHalfback === true && p.ext_end != null ? Math.max(end, p.ext_end) : end;
+    const xL = cx(0), xEnd = X(Math.max(pocEnd, vaEnd, hbEnd));
     if (xL == null || (xL > W && xEnd > W) || (xL < 0 && xEnd < 0)) continue;
     const half = p.step / 2;
     if (p.mode === 'P') {
@@ -470,7 +655,7 @@ function drawTpo(ctx, size, chart, series, s) {
       ctx.strokeStyle = rgba(cPoly, 180);
       ctx.lineWidth = 1;
       ctx.stroke();
-      tpoLine(ctx, xL, X(p.poc_end), Y(p.poc), poc, 1, true);
+      tpoLine(ctx, xL, X(pocEnd), Y(p.poc), poc, 1, true);
     } else {
       for (const [price, letters] of p.rows) {
         let yTop = Y(price + half), yBot = Y(price - half);
@@ -498,15 +683,100 @@ function drawTpo(ctx, size, chart, series, s) {
           }
         }
       }
-      tpoLine(ctx, xL, X(p.poc_end), Y(p.poc), poc, 2, false);
+      tpoLine(ctx, xL, X(pocEnd), Y(p.poc), poc, 2, false);
     }
     if (p.va) {
-      const vaEnd = X(p.x0 + p.cols * col);
-      tpoLine(ctx, xL, vaEnd, Y(p.va[0]), va, 1, true);
-      tpoLine(ctx, xL, vaEnd, Y(p.va[1]), va, 1, true);
+      const xVa = X(vaEnd);
+      tpoLine(ctx, xL, xVa, Y(p.va[0]), va, 1, true);
+      tpoLine(ctx, xL, xVa, Y(p.va[1]), va, 1, true);
+    }
+    if (hl && !(p.mode === 'P' && p.rows.length < 2)) tpoHalfback(ctx, o, xL, X(hbEnd), Y((hl[0] + hl[1]) / 2), W, s.bg);
+    if (p.mode === 'L' && p.rows.length) {
+      const lines = tpoStatLines(s, p, o, rgba(cTxt, 230)), y0 = Y(p.rows[0][0] - half);
+      if (lines.length && y0 != null && y0 < H) {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        if (s.bg) {   // on the chart's background, a little see-through: readable over the candles and volume under it
+          ctx.fillStyle = s.bg;
+          ctx.fillRect(xL - 2, y0 + 2, Math.max(...lines.map(([t]) => ctx.measureText(t).width)) + 4, lines.length * 12 + 2);
+        }
+        lines.forEach(([t, c], i) => { ctx.fillStyle = c; ctx.fillText(t, xL, y0 + 4 + i * 12); });
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+      }
     }
   }
   ctx.restore();
+}
+// The 50% line from x1 to x2 at y, in its color, width and dash, labelled HB 50% at its right end in the TPO's text font
+// (kept inside the pane, W wide: at the latest bar it would run under the price axis), on bg (the stats' backing).
+function tpoHalfback(ctx, o, x1, x2, y, W, bg) {
+  if (x1 == null || x2 == null || y == null) return;
+  const color = rgba(hexRgb(tpoHbColor(o)), 255), { w, dash } = tpoHbStroke(o);
+  ctx.beginPath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = w;
+  ctx.lineCap = 'butt';
+  ctx.setLineDash(dash);
+  ctx.moveTo(x1, y);
+  ctx.lineTo(x2, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const tw = ctx.measureText(TPO_HB.label).width, x = Math.max(x1, Math.min(x2 + 4, W - tw - 2));
+  if (bg) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(x - 1, y - 6, tw + 2, 12);
+  }
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.fillText(TPO_HB.label, x, y);
+  ctx.textAlign = 'center';
+}
+
+// POC label on price axis (this app's own setting; the NinjaTrader TPO Profile has none): the POCs that get a tag, each
+// { price, back, text }: the line's color as drawTpo draws it (POC Color, opaque) and black or white text on it. The
+// developing profile's (Show Developing), and each POC line drawn on to the latest bar (Extend POC: the last completed
+// session's, through the session after it), whose poc_end is past the last closed bar's open (the answer's through).
+// One that stops at its own session's end, or the next one's, gets none. Off (PocAxisLabel false): none; a schema from
+// before the setting: on.
+function tpoAxisPocs(s) {
+  const d = s && s.tpo, o = s && s.set;
+  if (!d || !o || o.PocAxisLabel === false || !d.profiles?.length || !s.bars?.length) return [];
+  const edge = d.through ?? s.bars.at(-1).t;
+  const back = rgba(hexRgb(o.PocColor), 255), text = vpTagText(o.PocColor);
+  return d.profiles.filter((p) => Number.isFinite(p.poc) && !(p.mode === 'P' && p.rows.length < 2)
+    && (p.live || (p.poc_ext && p.poc_end > edge))).map((p) => ({ price: p.poc, back, text }));
+}
+
+// VAH/VAL labels on price axis (this app's own setting, as the POC's): the value area lines that get a tag, each
+// { price, back, text }: the Value Area Color, opaque as drawTpo draws the lines, and black or white text on it. The
+// developing profile's VAH and VAL (Show Developing), and each completed session's drawn on to the latest bar (Extend
+// VAH/VAL: the last completed session's, through the session after it), whose ext_end is past the last closed bar's
+// open. None without the lines (Show Value Area off: no va), with Extend VAH/VAL off for a completed session's, or for
+// one that stops at its own session's end or the next one's. Off (VaAxisLabel false): none; a schema from before the
+// settings: on, and Extend VAH/VAL off.
+function tpoAxisVas(s) {
+  const d = s && s.tpo, o = s && s.set;
+  if (!d || !o || o.VaAxisLabel === false || !d.profiles?.length || !s.bars?.length) return [];
+  const edge = d.through ?? s.bars.at(-1).t;
+  const back = rgba(hexRgb(o.VaColor), 255), text = vpTagText(o.VaColor);
+  return d.profiles.filter((p) => p.va && !(p.mode === 'P' && p.rows.length < 2)
+    && (p.live || (o.ExtendVa === true && p.ext_end != null && p.ext_end > edge)))
+    .flatMap((p) => p.va.filter(Number.isFinite).map((price) => ({ price, back, text })));
+}
+
+// The 50% lines that get a tag (this app's own, with Extend 50% Line), each { price, back, text } as the POC's: in the
+// 50% line's color, opaque, with black or white text. Each one that runs on to the latest bar with Extend 50% Line on:
+// the last completed session's, carried through the session after it (its ext_end past the last closed bar's open, the
+// answer's through), and the developing profile's (its own line runs past it), which moves as it trades. None with Show
+// 50% Line or Extend 50% Line off (the default), or for one that stops at the next session's end.
+function tpoAxisHalfbacks(s) {
+  const d = s && s.tpo, o = s && s.set;
+  if (!d || !o || o.ShowHalfback === false || o.ExtendHalfback !== true || !d.profiles?.length || !s.bars?.length) return [];
+  const edge = d.through ?? s.bars.at(-1).t, color = tpoHbColor(o);
+  const back = rgba(hexRgb(color), 255), text = vpTagText(color);
+  return d.profiles.filter((p) => !(p.mode === 'P' && p.rows.length < 2) && (p.live || (p.ext_end != null && p.ext_end > edge)))
+    .map((p) => tpoHl(s, p)).filter(Boolean).map((hl) => ({ price: (hl[0] + hl[1]) / 2, back, text }));
 }
 
 class TpoPrimitive {
@@ -524,6 +794,16 @@ class TpoPrimitive {
   attached(p) { this.p = p; }
   detached() { this.p = null; axisStack.drop(this); }
   paneViews() { return this.views; }
+  // The POCs of tpoAxisPocs, then the VAHs and VALs of tpoAxisVas, then the 50% lines of tpoAxisHalfbacks, on the price
+  // axis, the price to the tick, stacked with each other and the other tags (axisStack). Asked at every paint: a new
+  // answer (a bar closed, the developing POC or value area moved) moves them, and the developing 50% as it trades.
+  priceAxisViews() {
+    const s = this.p && this.getState(), tags = s ? [...tpoAxisPocs(s), ...tpoAxisVas(s), ...tpoAxisHalfbacks(s)] : [];
+    if (!tags.length) return axisStack.views(this, []);
+    const Y = (x) => this.p.series.priceToCoordinate(x), fmt = s.fmt || String;
+    return axisStack.views(this, tags.map((t) => ({ coordinate: () => Y(t.price) ?? -100, text: () => fmt(t.price),
+      textColor: () => t.text, backColor: () => t.back, visible: () => Y(t.price) != null })));
+  }
   update() { if (this.p) this.p.requestUpdate(); }
 }
 
@@ -1096,7 +1376,7 @@ function drawIfThen(ctx, size, chart, series, st) {   // returns where its label
     }
     const totalW = widths[0] + widths[1] + widths[2], totalH = heights.reduce((a, b) => a + b, 0);
     const left = s.TablePosition.endsWith('Right') ? W - totalW : 0;
-    const top = s.TablePosition.startsWith('Top') ? 0 : s.TablePosition.startsWith('Bottom') ? H - totalH : (H - totalH) / 2;
+    let top = s.TablePosition.startsWith('Top') ? 0 : s.TablePosition.startsWith('Bottom') ? H - totalH : (H - totalH) / 2;
     const white = [255, 255, 255, 1];
     let cellY = top;
     for (let row = 0; row < count; row++) {
@@ -1156,9 +1436,133 @@ class IfThenPrimitive {
 
 /* ---- Footprint: each bar's bid x ask volume per price (or delta, or volume), NinjaTrader style. The server
    splits stored trades by aggressor; this draws them inside each bar's slot, with a thin candle on its left.
-   Zoomed out (or with no trades stored), it draws plain candles, as the candle series is hidden meanwhile. ---- */
-const FP_MIN_SPACING = 36;
+   Zoomed out (or with no trades stored) it draws candles, as the candle series is hidden meanwhile: narrower ones with
+   imbalance ticks beside them while the trades are still asked for (FP_MIN_SPACING). The bar statistics rows go along
+   the bottom of the pane at every zoom. Imbalances and stacked imbalance zones are worked out here from the server's
+   rows, in every mode, on rows of the Rows setting's ticks; with Rows on auto on 1-tick rows, so they stay put as the
+   zoom groups the rows drawn (a cell of several ticks is marked for the imbalances inside it). ---- */
+const FP_MIN_SPACING = 8;     // bars at least this wide: their trades are asked for (imbalance marks, stacked zones)
+const FP_CELL_SPACING = 36;   // and from this wide drawn as cells, the numbers from about 40
+const FP_ZONE_BACK = 120;     // bars before the view asked for too: their stacked zones can reach into it
+// The bar statistics rows in the order they show: key, name, the label on the chart (web/app.js fpFrom keeps the keys).
+const FP_STATS = [['vol', 'Volume', 'Vol'], ['delta', 'Delta', 'Δ'], ['dpct', 'Delta %', 'Δ%'], ['dmin', 'Minimum delta', 'Min Δ'],
+  ['dmax', 'Maximum delta', 'Max Δ'], ['cum', 'Cumulative delta', 'Cum Δ'], ['dchg', 'Delta change', 'Δ chg']];
+const FP_STAT_ROW = 14;   // px, a statistics row
+const fpStatsHeight = (n) => (n ? n * FP_STAT_ROW + 3 : 0);   // the rows and their top line
 const fpShort = (v) => (Math.abs(v) >= 10000 ? `${(v / 1000).toFixed(Math.abs(v) >= 100000 ? 0 : 1)}k` : String(v));
+
+// The bar's rows of k ticks each, low to high: row number (price index / k, rounded down) -> [bid, ask].
+function fpGroups(rows, k) {
+  const groups = new Map();
+  for (const [pi, bid, ask] of rows) {
+    const g = Math.floor(pi / k), e = groups.get(g);
+    if (e) { e[0] += bid; e[1] += ask; } else groups.set(g, [bid, ask]);
+  }
+  return groups;
+}
+// One side against the other: at least the Imbalance % of it (whole numbers, so 110% of 10 is 11) and at least minDiff
+// contracts more (NinjaTrader's minimum delta for imbalance). Against 0 (an empty row, or one where only the other side
+// traded) only with `empty` on, and then the minimum difference still holds.
+const fpIsImb = (strong, weak, s) => strong > 0 && (weak > 0 || s.empty) && strong * 100 >= s.ratio * weak && strong - weak >= s.minDiff;
+// Diagonal imbalances, as NinjaTrader's Volumetric bars and TradingView's footprint compare them: the buyers at a row
+// against the sellers one row down (a buy imbalance), the sellers at a row against the buyers one row up (a sell
+// imbalance). A row inside the bar where nothing traded is 0 on both sides; nothing is below the bar's lowest row or
+// above its highest, so those have no buy or no sell imbalance.
+function fpImbalances(groups, s) {
+  const buy = new Set(), sell = new Set();
+  let lo = Infinity, hi = -Infinity;
+  for (const g of groups.keys()) { lo = Math.min(lo, g); hi = Math.max(hi, g); }
+  const at = (g) => groups.get(g) || [0, 0];
+  for (const [g, [bid, ask]] of groups) {
+    if (g > lo && fpIsImb(ask, at(g - 1)[0], s)) buy.add(g);
+    if (g < hi && fpIsImb(bid, at(g + 1)[1], s)) sell.add(g);
+  }
+  return { buy, sell };
+}
+// Stacked imbalances: n (2 or more) rows in a row with an imbalance on the same side. [[lowest row, highest row], ...]
+function fpRuns(set, n) {
+  const gs = [...set].sort((a, b) => a - b), out = [];
+  if (!(n >= 2)) return out;
+  for (let a = 0, b = 0; a < gs.length; a = b) {
+    for (b = a + 1; b < gs.length && gs[b] === gs[b - 1] + 1; b++);
+    if (b - a >= n) out.push([gs[a], gs[b - 1]]);
+  }
+  return out;
+}
+// A bar's rows and imbalances at the rows and rules drawn, kept with its footprint (a new answer is a new object).
+const fpImbCache = new WeakMap();
+function fpImbOf(f, k, s) {
+  const key = `${k} ${s.ratio} ${s.minDiff} ${s.empty}`, c = fpImbCache.get(f);
+  if (c?.key === key) return c;
+  const groups = fpGroups(f.rows, k), out = { key, groups, ...fpImbalances(groups, s) };
+  fpImbCache.set(f, out);
+  return out;
+}
+// Where a stacked zone stops (TradingView projects them forward until later prices reach them): the first later bar
+// that trades through it, a tick or more below its lowest price for a buy zone (the buyers' support), above its highest
+// for a sell zone; with extend 'touch' the first that trades at any of its prices. Prices as tick indexes. null: none yet.
+function fpZoneEnd(bars, i, z, tick, extend) {
+  for (let j = i + 1; j < bars.length; j++) {
+    const lo = Math.round(bars[j].l / tick), hi = Math.round(bars[j].h / tick);
+    if (extend === 'touch' ? lo <= z.hi && hi >= z.lo : z.side > 0 ? lo < z.lo : hi > z.hi) return j;
+  }
+  return null;
+}
+// The stacked imbalance zones of bars[from..to] whose footprint is in: { i (its bar), side (1 buy, -1 sell), lo, hi (its
+// lowest and highest price as tick indexes: the rows' whole k ticks), end (the bar it stops at, its own with extend
+// 'off'; null: still on) }.
+function fpZones(bars, fpOf, from, to, k, s) {
+  const out = [];
+  if (!(s.stack >= 2)) return out;
+  for (let i = Math.max(0, from); i <= to && i < bars.length; i++) {
+    const f = fpOf(bars[i].seq);
+    if (!f?.rows?.length) continue;
+    const m = fpImbOf(f, k, s);
+    for (const [side, set] of [[1, m.buy], [-1, m.sell]]) {
+      for (const [a, b] of fpRuns(set, s.stack)) {
+        const z = { i, side, lo: a * k, hi: b * k + k - 1 };
+        z.end = s.extend === 'off' ? i : fpZoneEnd(bars, i, z, s.tick, s.extend);
+        out.push(z);
+      }
+    }
+  }
+  return out;
+}
+// The bar statistics of bars[i0..i1], NinjaTrader's rows: { key: [value or null, ...] }. Volume, delta, delta % and
+// delta change are the bar's own (its volume; its delta from the trades with a side, as the Cumulative delta
+// indicator's); min and max delta are the server's (the bar's delta trade by trade, fpOf: its footprint, null until
+// in); cumulative delta adds the bars' delta from the session's first bar: sessionDay's, the 17:00 CT open, or on an RTH
+// chart (its bars hold only regular hours) the regular-hours open.
+function fpStatValues(bars, fpOf, i0, i1, keys) {
+  const out = {}, d = (i) => bars[i].d || 0;
+  for (const key of keys) out[key] = [];
+  let cum = 0, day = null;
+  if (keys.includes('cum') && i0 <= i1) {
+    day = sessionDay(bars[i0].t);
+    for (let j = i0 - 1; j >= 0 && sessionDay(bars[j].t) === day; j--) cum += d(j);
+  }
+  for (let i = i0; i <= i1; i++) {
+    const b = bars[i], f = fpOf(b.seq);
+    for (const key of keys) {
+      let v = null;
+      if (key === 'vol') v = b.v || 0;
+      else if (key === 'delta') v = d(i);
+      else if (key === 'dpct') v = b.v ? Math.round(100 * d(i) / b.v) : null;
+      else if (key === 'dmin' || key === 'dmax') v = f?.[key] ?? null;
+      else if (key === 'cum') {
+        const now = sessionDay(b.t);
+        if (now !== day) { day = now; cum = 0; }
+        cum += d(i);
+        v = cum;
+      } else if (key === 'dchg') v = i > 0 ? d(i) - d(i - 1) : null;
+      out[key].push(v);
+    }
+  }
+  return out;
+}
+
+// A color halfway to white: numbers in the up or down color stay readable on cells shaded with it.
+const fpLight = (hex) => `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.55 + 255 * 0.45).toString(16).padStart(2, '0')).join('')}`;
 
 function fpCandle(ctx, x, w, b, color, Y) {
   const yh = Y(b.h), yl = Y(b.l), yo = Y(b.o), yc = Y(b.c);
@@ -1168,6 +1572,81 @@ function fpCandle(ctx, x, w, b, color, Y) {
   ctx.fillRect(x - w / 2, Math.min(yo, yc), w, Math.max(1, Math.abs(yc - yo)));
 }
 
+// The text of a statistics value that fits w px: as is, else shorter (1.2k, 12k), else none.
+function fpFit(ctx, v, w, pct) {
+  const a = Math.abs(v), tries = pct ? [`${v}%`] : [String(v), ...(a >= 1000 ? [`${(v / 1000).toFixed(1)}k`, `${Math.round(v / 1000)}k`] : [])];
+  return tries.find((t) => ctx.measureText(t).width <= w - 2) ?? '';
+}
+
+// The bar statistics rows along the bottom of the pane, NinjaTrader's grid: each cell shaded by its value against the
+// largest in view (the volume grey, the others the chart's up or down color), its number where it fits, the rows' labels
+// on the left.
+function drawFpStats(ctx, size, ts, bars, s, i0, i1, sp) {
+  const keys = FP_STATS.map(([k]) => k).filter((k) => s.stats.includes(k));
+  if (!keys.length || !bars.length) return;
+  const H = fpStatsHeight(keys.length), top = size.height - H, W = size.width;
+  if (top < 20) return;
+  const vals = fpStatValues(bars, (seq) => s.fp.get(seq), i0, i1, keys);
+  ctx.save();
+  ctx.fillStyle = s.bg;
+  ctx.globalAlpha = 0.94;
+  ctx.fillRect(0, top, W, H);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#3a3a3a';
+  ctx.fillRect(0, top, W, 1);
+  ctx.font = `10px ${NUM_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const names = keys.map((k) => FP_STATS.find(([x]) => x === k)[2]);
+  const lw = Math.ceil(Math.max(...names.map((n) => ctx.measureText(n).width))) + 10;   // the labels' column
+  const w = Math.max(1, sp - (sp >= 6 ? 2 : 1));
+  keys.forEach((key, r) => {
+    const y = top + 2 + r * FP_STAT_ROW, row = vals[key];
+    let max = 0;
+    for (const v of row) if (v != null) max = Math.max(max, Math.abs(v));
+    for (let i = i0; i <= i1; i++) {
+      const v = row[i - i0], x = logicalX(ts, i);
+      if (v == null || x == null || x < -sp || x > W + sp) continue;
+      const q = max ? Math.abs(v) / max : 0;
+      ctx.fillStyle = key === 'vol' ? `rgba(139, 150, 165, ${(0.08 + 0.4 * q).toFixed(3)})`
+        : `${v >= 0 ? s.upRgb : s.downRgb}${(0.06 + 0.5 * q).toFixed(3)})`;
+      ctx.fillRect(x - w / 2, y, w, FP_STAT_ROW - 1);
+      if (w < 24) continue;
+      const t = fpFit(ctx, v, w, key === 'dpct');
+      if (!t || x - ctx.measureText(t).width / 2 < lw + 2) continue;   // none half under the labels
+      ctx.fillStyle = '#e6e6e6';
+      ctx.fillText(t, x, y + FP_STAT_ROW / 2);
+    }
+  });
+  // the labels, over the bars at the left edge
+  ctx.fillStyle = s.bg;
+  ctx.fillRect(0, top + 1, lw, H - 1);
+  ctx.fillStyle = '#3a3a3a';
+  ctx.fillRect(lw, top + 1, 1, H - 1);
+  ctx.fillStyle = '#8b96a5';
+  ctx.textAlign = 'left';
+  names.forEach((n, r) => ctx.fillText(n, 5, top + 2 + r * FP_STAT_ROW + FP_STAT_ROW / 2));
+  ctx.restore();
+}
+
+// The stacked imbalance zones: from their bar's left edge to the bar that ends them (its middle), or to the pane's
+// right edge while still on; a light fill of the up (buy) or down (sell) color with its top and bottom edges drawn.
+function drawFpZones(ctx, W, ts, zones, s, sp, Y) {
+  for (const z of zones) {
+    const xa = logicalX(ts, z.i), xe = z.end == null ? null : logicalX(ts, z.end);
+    if (xa == null || (z.end != null && xe == null)) continue;
+    const left = xa - sp / 2 + 1, right = z.end == null ? W : z.end === z.i ? xa + sp / 2 - 1 : xe;
+    const yTop = Y((z.hi + 0.5) * s.tick), yBot = Y((z.lo - 0.5) * s.tick);
+    if (right < 0 || left > W || yTop == null || yBot == null) continue;
+    const rgb = z.side > 0 ? s.upRgb : s.downRgb;
+    ctx.fillStyle = `${rgb}0.14)`;
+    ctx.fillRect(left, yTop, right - left, yBot - yTop);
+    ctx.fillStyle = `${rgb}0.75)`;
+    ctx.fillRect(left, yTop, right - left, 1);
+    ctx.fillRect(left, yBot - 1, right - left, 1);
+  }
+}
+
 function drawFootprint(ctx, size, chart, series, s) {
   const ts = chart.timeScale(), range = ts.getVisibleLogicalRange(), bars = s.bars;
   if (!range || !bars.length) return;
@@ -1175,26 +1654,42 @@ function drawFootprint(ctx, size, chart, series, s) {
   const i0 = Math.max(0, Math.floor(range.from) - 1), i1 = Math.min(bars.length - 1, Math.ceil(range.to) + 1);
   const ref = bars[i1].c, pxTick = Math.abs((Y(ref) ?? 0) - (Y(ref + s.tick) ?? 0)) || 1e-6;
   const k = s.rows === 'auto' ? ([1, 2, 4, 5, 8, 10, 20, 25, 50, 100, 200, 500].find((n) => n * pxTick >= 13) || 1000) : s.rows;
-  const rowH = k * pxTick, cells = sp >= FP_MIN_SPACING && rowH >= 5;
+  const ki = s.rows === 'auto' ? 1 : k;   // the rows imbalances are worked out on
+  const rowH = k * pxTick, cells = sp >= FP_CELL_SPACING && rowH >= 5, data = sp >= FP_MIN_SPACING;
   const fs = Math.min(11, Math.floor(rowH - 2)), font = `${fs}px ${NUM_FONT}`;
   const bold = `600 ${fs}px ${NUM_FONT}`;
+  const fpOf = (seq) => s.fp.get(seq), upText = fpLight(s.up), downText = fpLight(s.down);
   ctx.save();
+  if (data && s.stack >= 2) drawFpZones(ctx, W, ts, fpZones(bars, fpOf, i0 - FP_ZONE_BACK, i1, ki, s), s, sp, Y);   // under the bars
+  // Zoomed out with the trades in: narrower candles, a buy imbalance a tick of the up color on the right, a sell one of
+  // the down color on the left, in the gaps between them.
+  const narrow = data && !cells && s.marks, bw = Math.max(1, Math.floor(sp * (narrow ? 0.5 : 0.8)));
+  const mw = Math.max(1, Math.floor((sp - bw) / 2) - 1), mh = Math.max(2, Math.min(4, Math.floor(ki * pxTick) - 1));
   for (let i = i0; i <= i1; i++) {
     const b = bars[i], x = logicalX(ts, i);
     if (x == null || x < -sp || x > W + sp) continue;
-    const color = b.c >= b.o ? s.up : s.down, fp = cells ? s.fp.get(b.seq) : null;
-    if (!fp || !fp.rows.length) { fpCandle(ctx, x, Math.max(1, Math.floor(sp * 0.8)), b, color, Y); continue; }
+    const color = b.c >= b.o ? s.up : s.down, fp = data ? fpOf(b.seq) : null;
+    if (!fp || !fp.rows.length || !cells) {
+      fpCandle(ctx, x, bw, b, color, Y);
+      if (!narrow || !fp?.rows.length) continue;
+      const m = fpImbOf(fp, ki, s);
+      for (const [set, rgb, mx] of [[m.buy, s.up, x + bw / 2 + 1], [m.sell, s.down, x - bw / 2 - 1 - mw]]) {
+        ctx.fillStyle = rgb;
+        for (const g of set) {
+          const y = Y((g * ki + (ki - 1) / 2) * s.tick);
+          if (y != null) ctx.fillRect(mx, y - mh / 2, mw, mh);
+        }
+      }
+      continue;
+    }
     const left = x - sp / 2 + 1, cx0 = left + 8, cw = x + sp / 2 - 1 - cx0;
     fpCandle(ctx, left + 3, 3, b, color, Y);
-    const groups = new Map();
-    for (const [pi, bid, ask] of fp.rows) {
-      const g = Math.floor(pi / k), e = groups.get(g);
-      if (e) { e[0] += bid; e[1] += ask; } else groups.set(g, [bid, ask]);
-    }
-    let maxVol = 0, maxDelta = 1, poc = null, tv = 0, td = 0;
+    const groups = fpGroups(fp.rows, k), m = fpImbOf(fp, ki, s);
+    const buy = ki === k ? m.buy : new Set([...m.buy].map((r) => Math.floor(r / k)));   // the cells holding them
+    const sell = ki === k ? m.sell : new Set([...m.sell].map((r) => Math.floor(r / k)));
+    let maxVol = 0, maxDelta = 1, poc = null;
     for (const [g, [bid, ask]] of groups) {
       const v = bid + ask;
-      tv += v; td += ask - bid;
       if (v > maxVol) { maxVol = v; poc = g; }
       maxDelta = Math.max(maxDelta, Math.abs(ask - bid));
     }
@@ -1207,17 +1702,21 @@ function drawFootprint(ctx, size, chart, series, s) {
         : `${delta >= 0 ? s.upRgb : s.downRgb}${(0.08 + 0.5 * Math.abs(delta) / maxDelta).toFixed(3)})`;
       ctx.fillRect(cx0, yTop + 0.5, cw, h - 1);
       if (g === poc && s.poc) { ctx.strokeStyle = '#ffd600'; ctx.lineWidth = 1; ctx.strokeRect(cx0 + 0.5, yTop + 0.5, cw - 1, h - 1); }
+      const buyImb = buy.has(g), sellImb = sell.has(g);
+      // the imbalance marks, TradingView's: a bar of the up color on the cell's right edge (the ask side), of the down
+      // color on its left (the bid side), in every mode and with or without the numbers
+      if (s.marks && (buyImb || sellImb)) {
+        const mh2 = Math.max(1, h - 3);
+        if (sellImb) { ctx.fillStyle = s.down; ctx.fillRect(cx0 + 1, yTop + 1.5, 3, mh2); }
+        if (buyImb) { ctx.fillStyle = s.up; ctx.fillRect(cx0 + cw - 4, yTop + 1.5, 3, mh2); }
+      }
       if (!text) continue;
       ctx.textBaseline = 'middle';
-      if (s.mode === 'bidask') {
-        // diagonal imbalances: buyers at this price against sellers one row down, and the reverse
-        const below = groups.get(g - 1), above = groups.get(g + 1);
-        const buyImb = !!below && ask > 0 && ask >= s.minVol && ask >= s.ratio * below[0];
-        const sellImb = !!above && bid > 0 && bid >= s.minVol && bid >= s.ratio * above[1];
+      if (s.mode === 'bidask') {   // NinjaTrader's: an imbalanced side's number bold, in its color
         const c = cx0 + cw / 2;
         ctx.textAlign = 'right';
         ctx.font = sellImb ? bold : font;
-        ctx.fillStyle = sellImb ? s.down : '#c9d1d9';
+        ctx.fillStyle = sellImb ? downText : '#c9d1d9';
         ctx.fillText(fpShort(bid), c - 4, mid);
         ctx.textAlign = 'center';
         ctx.font = font;
@@ -1225,27 +1724,18 @@ function drawFootprint(ctx, size, chart, series, s) {
         ctx.fillText('x', c, mid);
         ctx.textAlign = 'left';
         ctx.font = buyImb ? bold : font;
-        ctx.fillStyle = buyImb ? s.up : '#c9d1d9';
+        ctx.fillStyle = buyImb ? upText : '#c9d1d9';
         ctx.fillText(fpShort(ask), c + 4, mid);
       } else {
         ctx.textAlign = 'center';
-        ctx.font = font;
-        ctx.fillStyle = s.mode === 'delta' ? (delta > 0 ? s.up : delta < 0 ? s.down : '#c9d1d9') : '#c9d1d9';
+        ctx.font = buyImb || sellImb ? bold : font;
+        ctx.fillStyle = s.mode === 'delta' ? (delta > 0 ? upText : delta < 0 ? downText : '#c9d1d9') : '#c9d1d9';
         ctx.fillText(fpShort(s.mode === 'delta' ? delta : v), cx0 + cw / 2, mid);
       }
     }
-    if (cw >= 30) {   // the bar's delta and volume under it
-      const y = (Y((Math.floor(Math.min(...groups.keys())) * k - 0.5) * s.tick) ?? 0) + 4;
-      ctx.font = `10px ${NUM_FONT}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = td > 0 ? s.up : td < 0 ? s.down : '#c9d1d9';
-      ctx.fillText(`Δ${fpShort(td)}`, cx0 + cw / 2, y);
-      ctx.fillStyle = '#8b96a5';
-      ctx.fillText(fpShort(tv), cx0 + cw / 2, y + 12);
-    }
   }
   ctx.restore();
+  drawFpStats(ctx, size, ts, bars, s, i0, i1, sp);
 }
 
 class FootprintPrimitive {
@@ -1389,6 +1879,13 @@ function vpMinuteRows(ctx, p, tick, o, v, left, right, width, alignLeft) {
     if (o.ShowRowValues && fullHeight >= 12 && w1 + w2 >= 55) vpText(ctx, label, rowLeft + 3, y, w1 + w2 - 3, c.text);
   }
 }
+// Where a drawn AAVP or PVP profile is, for its hover text (app.js vpHover: which bars its period took): s.hits, when
+// the caller keeps them.
+function vpHit(s, p, v, left, right) {
+  if (!s.hits) return;
+  const top = v.Y(p.high_edge), bottom = v.Y(p.low_edge);
+  if (top != null && bottom != null) s.hits.push({ left, right, top: Math.min(top, bottom), bottom: Math.max(top, bottom), p });
+}
 function vpBox(ctx, p, v, left, right, color) {
   const top = v.Y(p.high_edge), bottom = v.Y(p.low_edge);
   if (top != null && bottom != null) vpFill(ctx, left, Math.min(top, bottom), Math.max(1, right - left), Math.abs(bottom - top), vpColor(color));
@@ -1403,11 +1900,19 @@ function vpLevel(ctx, v, s, price, name, left, right, end, edge, color, label) {
   if (label != null) vpText(ctx, `${name} ${s.fmt(price)}`, label, y - 15, 110, vpColor(color));
 }
 
+// Whether a profile's answer has something to draw.
+function vpHas(s) {
+  const d = s.d;
+  if (s.kind === 'aavp') { const p = d?.profile; return !!(p && p.rows.length && p.max > 0); }
+  return !!(s.kind === 'pvp' ? d?.profiles?.length : d?.sessions?.length);
+}
 // What an indicator writes at the top of the panel instead of drawing (an error, or no data yet), or null. NinjaTrader's
 // texts, naming this app's settings where they name its own (Days to load, Trading Hours): the history stored here
-// (Backfill, docs/DATA.md) and the chart's ETH/RTH.
+// (Backfill, docs/DATA.md) and the chart's ETH/RTH. A stock's (s.ext, its history from Interactive Brokers): nothing
+// while its notice says how the history stands (s.ibNote), else s.extEmpty.
 function vpMessage(s) {
   const d = s.d;
+  if (s.ext && !s.error && !vpHas(s)) return s.ibNote ? null : `Tatanka ${{ aavp: 'AAVP', pvp: 'PVP', prof: 'SVP' }[s.kind]}: ${s.extEmpty}`;
   if (s.kind === 'aavp') {
     const p = d?.profile;
     return s.error || (!p || !p.rows.length || p.max <= 0 ? 'Tatanka AAVP: waiting for 1-minute history. Check the connection and the 1-minute history stored here (Backfill).' : null);
@@ -1415,9 +1920,15 @@ function vpMessage(s) {
   if (s.kind === 'pvp') return s.error || (!d?.profiles?.length ? 'Tatanka PVP: waiting for 1-minute history. Check the connection and the 1-minute history stored here (Backfill).' : null);
   return s.error || (!d?.sessions?.length ? 'Tatanka SVP: no ticks in the custom session. Check the trades and 1-minute history stored here, ETH/RTH, and session time zone.' : null);
 }
-// ... and at the bottom: the incomplete-history or row-cap notice, or null.
+// ... and at the bottom: the incomplete-history or row-cap notice, or null. A stock's (s.ext): how its history from
+// Interactive Brokers stands and which bars its profiles took (s.ibNote), first.
 function vpNotice(s) {
   if (vpMessage(s)) return null;
+  const own = vpHas(s) ? vpOwnNotice(s) : null;
+  return [s.ibNote, own].filter(Boolean).join(' ') || null;
+}
+function vpOwnNotice(s) {
+  if (s.kind === 'prof' && s.ext) return 'SVP: from Interactive Brokers\' 1-minute bars (no trades are stored for this symbol): each bar\'s volume spread over its range, up or down by its close.';
   if (s.kind === 'prof') {   // this app's own: sessions with minutes when no trade feed ran here
     const n = s.d.sessions.filter((p) => p.approx).length;
     return n ? `SVP: ${n === s.d.sessions.length ? 'no' : `${n} of ${s.d.sessions.length} sessions have minutes with no`} trades stored here; those minutes use 1-minute bars (volume spread over each bar, up or down by its close).` : null;
@@ -1430,6 +1941,25 @@ function vpNotice(s) {
   return p.capped ? `${s.kind.toUpperCase()}: row height increased to keep the profile within 20,000 rows.` : null;
 }
 
+// On D, W and M charts (app.js vpBase: cal): the bars a profile's trading days fall in, [first, last] (indexes), each the
+// last bar whose trade date is on or before the day; the first bar when the profile starts before it, null when it
+// ends before it. firstTd, lastTd: "YYYY-MM-DD".
+function vpCalBars(bars, firstTd, lastTd) {
+  let first = -1, last = -1;
+  for (let i = 0; i < bars.length; i++) {
+    const d = sessionDay(bars[i].t);
+    if (d > lastTd) break;
+    if (d <= firstTd) first = i;
+    last = i;
+  }
+  return last < 0 ? null : [Math.max(0, first), last];
+}
+// Half a bar's width on screen (bar centers one spacing apart): a profile on D, W and M bars runs edge to edge.
+function vpHalfBar(ts, bars) {
+  const n = bars.length;
+  const spacing = n > 1 ? Math.abs(ts.logicalToCoordinate(1) - ts.logicalToCoordinate(0)) : ts.options().barSpacing;
+  return Math.max(1, spacing) / 2;
+}
 function drawAavp(ctx, W, H, v, s) {
   const o = s.set, d = s.d, p = d.profile;
   let g = null;
@@ -1445,6 +1975,13 @@ function drawAavp(ctx, W, H, v, s) {
       const half = Math.max(2, Math.abs(spacing)) / 2;
       g = vpLayout(firstX - half, lastX + half, 0, W, o.WidthPercent, o.PinToVisibleEdge, o.EdgePaddingPixels);
     }
+  } else if (s.cal) {   // W, M, 2D...: from the bar its first trading day falls in to the one its last does
+    const r = vpCalBars(s.bars, d.first_td, d.last_td);
+    if (r && r[0] <= v.to && r[1] >= v.from) {
+      const half = vpHalfBar(v.ts, s.bars);
+      g = vpLayout(v.ts.logicalToCoordinate(r[0]) - half, v.ts.logicalToCoordinate(r[1]) + half, 0, W, o.WidthPercent,
+        o.PinToVisibleEdge, o.EdgePaddingPixels);
+    }
   } else if (!(p.start > v.endT(v.to) || p.last < v.endT(v.from))) {
     // NinjaTrader's minute series loads the chart's days, so its profile starts at the first loaded session's open: one
     // bar left of the first bar (GetXByTime). This one holds the anchor's whole stretch (a Year from Jan 1): from before
@@ -1454,6 +1991,7 @@ function drawAavp(ctx, W, H, v, s) {
     g = vpLayout(anchorX, v.xOf(p.last), 0, W, o.WidthPercent, o.PinToVisibleEdge, o.EdgePaddingPixels);
   }
   if (g) {
+    if (s.hits) vpHit(s, p, v, g.left, g.right);
     vpBox(ctx, p, v, g.left, g.right, o.HistogramBackgroundBrush);
     if (o.ShowProfile) vpMinuteRows(ctx, p, s.tick, o, v, g.left, g.right, g.width, o.Placement === 'Left');
     const label = o.ShowLevelLabels ? Math.max(4, Math.min(g.right + 4, W - 110)) : null;
@@ -1502,7 +2040,13 @@ function drawPvp(ctx, W, H, v, s) {
     const p = list[n], latest = n === list.length - 1;
     if (!p.rows.length || p.max <= 0 || p.start > v.endT(v.to)) continue;
     if (pinned && !latest) continue;
+    if (s.cal && !pinned && p.last < s.bars[0].t) continue;   // D, W, M: a period before the chart's first bar
     let left = v.xOf(p.start), right = v.xOf(p.last);
+    if (s.cal) {   // from the left edge of the bar its first minute is in to the right edge of its last minute's
+      const half = vpHalfBar(v.ts, s.bars);
+      left -= half;
+      right += half;
+    }
     let width = Math.max(2, right - left) * o.WidthPercent / 100;
     if (pinned) {
       right = W - o.RightPaddingPixels;
@@ -1510,6 +2054,7 @@ function drawPvp(ctx, W, H, v, s) {
       left = right - width;
     }
     if (pinned || p.last >= v.endT(v.from)) {
+      if (s.hits) vpHit(s, p, v, left, right);
       vpBox(ctx, p, v, left, right, o.HistogramBackgroundBrush);
       if (o.ShowProfile) vpMinuteRows(ctx, p, s.tick, o, v, left, right, width, o.Placement === 'Left');
     }
@@ -1583,7 +2128,7 @@ function drawVp(ctx, size, chart, series, s) {
   if (m) vpText(ctx, m, x, s.msgY ?? 35, Math.max(100, W - x - 12), text);
   else {
     const v = vpView(chart, series, s.bars, s.periodMs, H, s.barEnd);
-    if (v) {
+    if (v && vpHas(s)) {
       if (s.kind === 'aavp') drawAavp(ctx, W, H, v, s);
       else if (s.kind === 'pvp') drawPvp(ctx, W, H, v, s);
       else drawSvp(ctx, W, H, v, s);
@@ -1665,37 +2210,14 @@ class VolumeProfilePrimitive {
   update() { if (this.p) this.p.requestUpdate(); }
 }
 
-// The name and values of a lower-pane indicator at the pane's top left.
-function drawPaneLabel(ctx, s) {
-  ctx.save();
-  ctx.font = '11px system-ui, sans-serif';
-  ctx.textBaseline = 'top';
-  let x = s.x;
-  for (const [text, color] of s.parts) {
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, 5);
-    x += ctx.measureText(text).width + 8;
+// Calls back after each paint of a pane, so what sits over it (an indicator's header: app.js paneHds) follows its place
+// as panes come and go or are dragged to another height.
+class PaneProbe {
+  constructor(cb) {
+    this.cb = cb;
+    this.views = [{ zOrder: () => 'top', renderer: () => ({ draw: () => this.cb() }) }];
   }
-  ctx.restore();
-}
-class PaneLabelPrimitive {
-  constructor(getState) {
-    this.getState = getState;
-    this.p = null;
-    this.views = [{
-      zOrder: () => 'top',
-      renderer: () => (this.p ? {
-        draw: (target) => target.useMediaCoordinateSpace((scope) => {
-          const st = this.getState();
-          if (st) drawPaneLabel(scope.context, st);
-        }),
-      } : null),
-    }];
-  }
-  attached(p) { this.p = p; }
-  detached() { this.p = null; axisStack.drop(this); }
   paneViews() { return this.views; }
-  update() { if (this.p) this.p.requestUpdate(); }
 }
 
 /* ---- Tatanka Level Lines 1.1.1: a port of the NinjaTrader OnRender. A range (top, bottom, optional midpoint and
@@ -1822,5 +2344,474 @@ class LevelLinesPrimitive {
   attached(p) { this.p = p; }
   detached() { this.p = null; axisStack.drop(this); }
   paneViews() { return this.views; }
+  update() { if (this.p) this.p.requestUpdate(); }
+}
+
+// ---- Opening range and session levels (app.js: the study 'orng' and its copies) --------------------------------------
+// Worked out from 1-minute bars of the chart's symbol and hours, so every timeframe and bar type (tick, volume, range,
+// Renko) draws the same levels, and the server's twin (chartsrv/orng.py) gives alerts the same numbers. A session is a
+// trade date, as the 1D chart's bars: from its 17:00 CT open to its close, a holiday halt's short session counted
+// toward the next trade date (taTradeDay). Times are Chicago's; holidays are CME's for the chart's group
+// (setSessionHolidays).
+const orCtCache = new Map();
+let orCtFmt = null;
+// 'YYYY-MM-DD' and 'HH:MM' on Chicago's clock, as epoch ms.
+function orCt(day, hhmm) {
+  const key = `${day} ${hhmm}`;
+  let v = orCtCache.get(key);
+  if (v == null) {
+    orCtFmt ??= new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+    const [y, mo, d] = day.split('-').map(Number), [h, mi] = hhmm.split(':').map(Number), want = Date.UTC(y, mo - 1, d, h, mi);
+    v = want + 6 * 3600e3;
+    for (let k = 0; k < 3; k++) {
+      const p = Object.fromEntries(orCtFmt.formatToParts(v).map((x) => [x.type, Number(x.value)]));
+      v += want - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    }
+    if (orCtCache.size > 20000) orCtCache.clear();
+    orCtCache.set(key, v);
+  }
+  return v;
+}
+const orAddDays = (day, n) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// CME's hours that day for the chart's holiday group: 'closed', a halt's or early close's 'HH:MM', or null.
+function orHoliday(day) {
+  const h = sessionHolidays[day];
+  if (!h || !sessionGroup) return null;
+  if (h.closed) return 'closed';
+  const at = (v) => (v && typeof v === 'object' ? v[sessionGroup] ?? v.default : v);
+  return at(h.halt) || at(h.close) || null;
+}
+// Where a trade date's lines end: glx the Globex close (16:00 CT), rth the regular-hours close (ES 15:00, CL 13:30,
+// GC 12:30), each at a holiday's halt or early close when that comes first; end the session's (an RTH chart's: rth).
+function orEnds(day, rth, rthOnly) {
+  const hol = orHoliday(day), cut = hol && hol !== 'closed' ? orCt(day, hol) : Infinity;
+  const glx = Math.min(orCt(day, '16:00'), cut), rthEnd = rth ? Math.min(orCt(day, rth[1]), cut) : glx;
+  return { glx, rth: rthEnd, end: rthOnly ? rthEnd : glx };
+}
+// A window's start on trade date day: 'rth' the regular-hours open, 'globex' the 17:00 CT open the evening before (a
+// Monday's: Sunday 17:00), 'london' London's 08:00, 'HH:MM' that time in the session (17:00 and later: the evening before).
+function orWinStart(day, start, rth) {
+  if (start === 'london') return orLondon(day);
+  if (start === 'rth') return rth ? orCt(day, rth[0]) : null;
+  if (start === 'globex') return orCt(orAddDays(day, -1), '17:00');
+  return /^\d\d:\d\d$/.test(start) ? orCt(start >= '17:00' ? orAddDays(day, -1) : day, start) : null;
+}
+// A window's end where it follows the clock of the market it is on, not a number of minutes (w.to): 'rth' the regular-hours
+// open (ES 08:30 CT, CL 08:00, GC 07:20), 'close' the regular-hours close, 'london' London's 08:00. ends: orEnds.
+const orWinEnd = (day, to, ends, rth) => (to === 'london' ? orLondon(day) : !rth ? null : to === 'rth' ? orCt(day, rth[0]) : ends.rth);
+// 08:00 in London on day, as epoch ms: 02:00 CT, and 03:00 CT for the weeks in March and October when only one of the two
+// has moved its clocks.
+let orLondonFmt = null;
+function orLondon(day) {
+  const t = Date.parse(`${day}T08:00:00Z`);
+  orLondonFmt ??= new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', hourCycle: 'h23' });
+  return Number(orLondonFmt.format(t)) === 9 ? t - 3600e3 : t;
+}
+// The first index in [lo, hi) of minutes whose t is at or after ms.
+function orFrom(minutes, ms, lo = 0, hi = minutes.length) {
+  while (lo < hi) { const m = (lo + hi) >> 1; if (minutes[m].t < ms) lo = m + 1; else hi = m; }
+  return lo;
+}
+// The levels of each trade date in minutes ({t, o, h, l, c}, in time order). o: { rth: ['08:30', '15:00'] | null,
+// rthOnly (an RTH chart: its minutes are the regular hours only), windows: [{ start, min, to (orWinEnd) }], days (how many of the
+// latest to give), asOf (the time now, or the replay clock), cut (minutes from it on left out: replay) }. The first
+// trade date in minutes is left out (it can start part way through), and so is the second: it is only the prior session
+// of the third (whose prior must be whole). Each:
+// { day, i0, i1 (its minutes), start, end, glx, rthEnd, open, hi, lo (so far), rthAt, rthOpen, prior: { hi, lo, close },
+//   wins: [{ start, end, lineEnd, hi, lo, done } | null by window], dh, dl (the high and low as of each of its minutes) }.
+// The prior close is the last trade before the prior session's regular-hours close (15:00 CT on ES): the close
+// NinjaTrader's Prior Day OHLC takes on an RTH template, a tick or two from CME's settlement (an average of the last 30
+// seconds).
+function orCompute(minutes, o) {
+  const groups = [], n = o.cut != null ? orFrom(minutes, o.cut) : minutes.length;
+  let g = null;
+  for (let i = 0; i < n; i++) {
+    const m = minutes[i], day = taTradeDay(m.t);
+    if (!g || g.day !== day) { g = { day, i0: i, i1: i, hi: m.h, lo: m.l }; groups.push(g); continue; }
+    g.i1 = i;
+    if (m.h > g.hi) g.hi = m.h;
+    if (m.l < g.lo) g.lo = m.l;
+  }
+  const out = [], lastT = n ? minutes[n - 1].t : -Infinity, asOf = o.asOf ?? Infinity;
+  for (let k = Math.max(2, groups.length - Math.max(1, o.days || 1)); k < groups.length; k++) {
+    const d = groups[k], p = groups[k - 1], ends = orEnds(d.day, o.rth, o.rthOnly), pEnds = orEnds(p.day, o.rth, o.rthOnly);
+    const pi = orFrom(minutes, pEnds.rth, p.i0, p.i1 + 1) - 1;
+    const prior = { hi: p.hi, lo: p.lo, close: minutes[pi >= p.i0 ? pi : p.i1].c };
+    let rthAt = null, rthOpen = null;
+    if (o.rth) {
+      const i = orFrom(minutes, orCt(d.day, o.rth[0]), d.i0, d.i1 + 1);
+      if (i <= d.i1 && minutes[i].t < ends.rth) { rthAt = minutes[i].t; rthOpen = minutes[i].o; }
+    }
+    const wins = (o.windows || []).map((w) => {
+      const s = orWinStart(d.day, w.start, o.rth);
+      if (s == null) return null;
+      const e = w.to ? orWinEnd(d.day, w.to, ends, o.rth) : s + w.min * 60e3;
+      if (e == null || e <= s) return null;   // (one that ends before it starts on this market)
+      let hi = -Infinity, lo = Infinity;
+      for (let i = orFrom(minutes, s, d.i0, d.i1 + 1); i <= d.i1 && minutes[i].t < e; i++) {
+        if (minutes[i].h > hi) hi = minutes[i].h;
+        if (minutes[i].l < lo) lo = minutes[i].l;
+      }
+      if (hi === -Infinity) return null;   // nothing traded in it (a closed day, a halt, an RTH chart's night)
+      const inRth = o.rth && s >= orCt(d.day, o.rth[0]) && s < ends.rth;
+      // its lines: to the regular-hours close from a window in regular hours (one that lasts to it: on to the Globex close)
+      return { start: s, end: e, lineEnd: o.rthOnly || (inRth && w.to !== 'close') ? ends.rth : ends.glx, hi, lo, done: asOf >= e || lastT >= e };
+    });
+    const len = d.i1 - d.i0 + 1, dh = new Float64Array(len), dl = new Float64Array(len);
+    let hi = -Infinity, lo = Infinity;
+    for (let i = 0; i < len; i++) {
+      const m = minutes[d.i0 + i];
+      if (m.h > hi) hi = m.h;
+      if (m.l < lo) lo = m.l;
+      dh[i] = hi;
+      dl[i] = lo;
+    }
+    out.push({ day: d.day, i0: d.i0, i1: d.i1, start: minutes[d.i0].t, end: ends.end, glx: ends.glx, rthEnd: ends.rth, open: minutes[d.i0].o,
+      hi: d.hi, lo: d.lo, rthAt, rthOpen, prior, wins, dh, dl });
+  }
+  return out;
+}
+// A day's high and low from its first minute to the last one opening before T, or null before its first.
+function orDevAt(minutes, d, T) {
+  const i = orFrom(minutes, T, d.i0, d.i1 + 1) - 1;
+  return i < d.i0 ? null : [d.dh[i - d.i0], d.dl[i - d.i0]];
+}
+// The prior week's and month's high and low for trade date day, from the chart's 1D bars ({t, h, l}: the same hours):
+// weeks Monday to Friday and months by trade date, as the W and M charts group them. null where the bars hold none.
+const orWeekOf = (day) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
+function orPeriods(daily, day) {
+  const wk = orWeekOf(day), mo = day.slice(0, 7), w = { key: '', hi: -Infinity, lo: Infinity }, m = { key: '', hi: -Infinity, lo: Infinity };
+  for (const b of daily || []) {
+    const td = taTradeDay(b.t), bw = orWeekOf(td), bm = td.slice(0, 7);
+    for (const [p, k, cur] of [[w, bw, wk], [m, bm, mo]]) {
+      if (k >= cur || k < p.key) continue;
+      if (k > p.key) { p.key = k; p.hi = -Infinity; p.lo = Infinity; }
+      if (b.h > p.hi) p.hi = b.h;
+      if (b.l < p.lo) p.lo = b.l;
+    }
+  }
+  const one = (p) => (p.key ? { key: p.key, hi: p.hi, lo: p.lo } : null);
+  return { week: one(w), month: one(m) };
+}
+// Where a time falls on the chart's bars, as a logical index: inside the bar that holds it, part way through it (a
+// time in a gap, a session break or a weekend: the end of the bar before); before the first bar, its left edge; after
+// the last, time bars go on at their pace (the session's end ahead of now), other bars stop at the last one's edge.
+function orLogical(bars, T, periodMs) {
+  const n = bars.length;
+  if (!n || !Number.isFinite(T)) return null;
+  if (T <= bars[0].t) return -0.5;
+  const i = barIndexTo(bars, T), b = bars[i], next = bars[i + 1];
+  if (!next) return periodMs ? i - 0.5 + (T - b.t) / periodMs : i + 0.5;
+  const span = periodMs ? Math.min(periodMs, next.t - b.t) : next.t - b.t;
+  return i - 0.5 + Math.min(1, (T - b.t) / Math.max(1, span));
+}
+const orDash = (dash, w) => (dash === 'dashed' ? [4 * w, 3 * w] : dash === 'dotted' ? [w, 2 * w] : []);
+// Lays labels out so none covers another: same price and place, one label ("OR 15 high, Prior high 6812.25"); else
+// one that would overlap a label already placed beside it moves down below it. Each: { x, left (x its left end, else
+// its right end), y, text, color }. taken: the other copies' ({ x0, x1, top, h }).
+function orLabelLayout(ctx, labels, h, taken = []) {
+  const merged = [];
+  for (const l of labels.slice().sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const same = merged.find((m) => Math.abs(m.y - l.y) < 0.5 && Math.abs(m.x - l.x) < 2 && m.left === l.left && m.price === l.price);
+    if (same) { same.names.push(l.name); continue; }
+    merged.push({ ...l, names: [l.name] });
+  }
+  const placed = [];
+  for (const l of merged) {
+    l.text = `${l.names.join(', ')} ${l.priceText}`;
+    l.w = ctx.measureText(l.text).width + 6;
+    l.x0 = l.left ? Math.min(l.x, (l.right ?? Infinity) - l.w) : l.x - l.w;   // (one too long for the room: in from the edge)
+    l.x1 = l.x0 + l.w;
+    l.top = l.y - h - 1;
+    for (let moved = true, k = 0; moved && k < 60; k++) {
+      moved = false;
+      for (const q of [...taken, ...placed]) {
+        const qh = q.h ?? h;
+        if (l.x0 >= q.x1 || q.x0 >= l.x1 || l.top >= q.top + qh || q.top >= l.top + h) continue;
+        l.top = q.top + qh;
+        moved = true;
+      }
+    }
+    placed.push(l);
+  }
+  return placed;
+}
+// Draws the opening ranges and session levels: s.items, each a box (the window), a flat line between two times, or a
+// step line (a session's high, low or mid as it developed) over a run of bars (part 'lines'); or their labels at their
+// right ends and the boxes' names (part 'labels', in front of the bars: the candles drawn over them made them unreadable).
+function drawOrLevels(ctx, size, chart, series, s, part = 'lines') {
+  const draw = part === 'lines';
+  const ts = chart.timeScale(), half = ts.options().barSpacing / 2, W = size.width;
+  // (the library places whole logical indexes only: a part of a bar is that much of the bar spacing)
+  const LX = (l) => { const i = Math.round(l), x = ts.logicalToCoordinate(i); return x == null ? null : x + (l - i) * half * 2; };
+  const X = (T) => { const l = orLogical(s.bars, T, s.periodMs); return l == null ? null : LX(l); };
+  const Y = (p) => series.priceToCoordinate(p);
+  const labels = [], tags = [];
+  // the latest day's lines that run on past the last bar: labelled in the room right of it (the right margin, which the
+  // chart keeps for them: app.js amtLayout), not over the latest bars; scrolled back, at the chart's right edge
+  const edgeX = (LX(s.bars.length - 1) ?? Infinity) + half + 4, edge = edgeX < W - 40;
+  ctx.save();
+  for (const it of s.items) {
+    if (it.k === 'box') {
+      const x0 = X(it.t0), x1 = it.live ? (LX(s.bars.length - 1) ?? 0) + half : X(it.t1), y0 = Y(it.hi), y1 = Y(it.lo);
+      if (x0 == null || x1 == null || y0 == null || y1 == null || x1 < 0 || x0 > W) continue;
+      if (draw) {
+        ctx.fillStyle = it.fill;
+        ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+        if (it.edge) { ctx.strokeStyle = it.edge; ctx.lineWidth = 1; ctx.setLineDash([]); ctx.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.max(1, Math.round(x1 - x0) - 1), Math.max(1, Math.round(y1 - y0) - 1)); }
+      } else if (it.tag && s.labels && x1 - x0 >= 8 && y0 > s.font + 2) tags.push({ x: x0, y: y0, text: it.tag, color: it.color });
+      continue;
+    }
+    ctx.strokeStyle = it.color;
+    ctx.lineWidth = it.width;
+    ctx.setLineDash(orDash(it.dash, it.width));
+    const odd = it.width % 2 ? 0.5 : 0;
+    let xEnd = null, yEnd = null;
+    if (it.k === 'line') {
+      const x0 = X(it.t0), x1 = it.right ? W : X(it.t1), y = Y(it.price);
+      if (x0 == null || x1 == null || y == null || x1 < 0 || x0 > W || x1 <= x0) continue;
+      const yy = Math.round(y) + odd;
+      if (draw) { ctx.beginPath(); ctx.moveTo(Math.max(-2, x0), yy); ctx.lineTo(Math.min(W + 2, x1), yy); ctx.stroke(); }
+      xEnd = Math.min(W, x1); yEnd = y;
+    } else if (it.k === 'step') {   // each bar's value across the bar, joined bar to bar; the last one on to t1 or the edge
+      const r = ts.getVisibleLogicalRange();
+      if (!r) continue;
+      const a = Math.max(it.j0, Math.floor(r.from) - 1), b = Math.min(it.j1, Math.ceil(r.to) + 1);
+      ctx.beginPath();
+      let pen = false, lastY = null;
+      for (let j = a; j <= b; j++) {
+        const v = it.vals[j - it.j0], y = v == null || Number.isNaN(v) ? null : Y(v);
+        if (y == null) { pen = false; continue; }
+        const x = LX(j), yy = Math.round(y) + odd;
+        if (!pen) { ctx.moveTo(x - half, yy); pen = true; } else ctx.lineTo(x - half, yy);
+        ctx.lineTo(x + half, yy);
+        lastY = y;
+      }
+      if (b === it.j1 && lastY != null) {
+        const xl = LX(it.j1) + half, x1 = it.right ? W : X(it.t1);
+        if (x1 != null && x1 > xl) ctx.lineTo(Math.min(W + 2, x1), Math.round(lastY) + odd);
+        xEnd = Math.min(W, Math.max(xl, x1 ?? xl)); yEnd = lastY;
+      }
+      if (draw) ctx.stroke();
+    }
+    if (!draw && it.label && s.labels && xEnd != null && xEnd > 20 && yEnd >= 0 && yEnd <= size.height) {   // (a line off the scale: none)
+      const left = it.right && edge;
+      labels.push({ x: left ? edgeX : xEnd - 2, left, right: W - 2, y: yEnd, name: it.label, price: it.lastPrice ?? it.price, priceText: s.fmt(it.lastPrice ?? it.price), color: it.textColor || it.color });
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.font = `${s.font}px ${NUM_FONT}`;
+  const h = s.font + 4, shown = [], under = (r) => (s.avoid || []).some((a) => r.x0 < a.x1 && a.x0 < r.x1 && r.top < a.y1 && a.y0 < r.top + h);
+  ctx.textBaseline = 'middle';
+  for (const l of labels.length ? orLabelLayout(ctx, labels, h, s.taken) : []) {
+    if (under(l)) continue;   // under the legend or the data window
+    shown.push(l);
+    if (s.bg) { ctx.fillStyle = s.bg; ctx.fillRect(l.x0, l.top, l.w, h); }
+    ctx.fillStyle = l.color;
+    ctx.fillText(l.text, l.x0 + 3, l.top + h / 2 + 0.5);
+  }
+  // a window's name over its box's top left: one above the other where two start together (OR 15 and OR 30 at 08:30);
+  // none where a label is
+  for (const t of tags.sort((a, b) => a.y - b.y)) {
+    const w = ctx.measureText(t.text).width + 4, r = { x0: t.x, x1: t.x + w, top: t.y - h - 1 };
+    while ([...(s.taken || []), ...shown].some((q) => r.x0 < q.x1 && q.x0 < r.x1 && r.top < q.top + (q.h ?? h) && q.top < r.top + h)) r.top -= h;
+    if (under(r) || r.top < 0) continue;
+    shown.push(r);
+    if (s.bg) { ctx.fillStyle = s.bg; ctx.fillRect(r.x0, r.top, w, h); }
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.text, r.x0 + 2, r.top + h / 2 + 0.5);
+  }
+  ctx.restore();
+  return shown.map((r) => ({ x0: r.x0, x1: r.x1, top: r.top, h }));
+}
+// One copy's lines and boxes (a layer of the chart: behind the bars, or in front), or (part 'labels') its labels and
+// price-scale tags, always in front of the bars. shown: where its names are now (app.js orNames).
+class OrLevelsPrimitive {
+  constructor(getState, part = 'lines') {
+    this.getState = getState;
+    this.part = part;
+    this.shown = [];
+    this.p = null;
+    this.views = [{
+      zOrder: () => 'top',
+      renderer: () => (this.p ? {
+        draw: (target) => target.useMediaCoordinateSpace((scope) => {
+          const s = this.getState();
+          this.shown = s && s.items.length ? drawOrLevels(scope.context, scope.mediaSize, this.p.chart, this.p.series, s, this.part) : [];
+        }),
+      } : null),
+    }];
+  }
+  attached(p) { this.p = p; }
+  detached() { this.p = null; axisStack.drop(this); }
+  paneViews() { return this.views; }
+  // Labels on the price scale (Price scale > Labels on the price scale): the latest day's lines, each in its color.
+  priceAxisViews() {
+    const s = this.p && this.part === 'labels' && this.getState();
+    if (!s || !s.axis) return axisStack.views(this, []);
+    const Y = (x) => this.p.series.priceToCoordinate(x);
+    return axisStack.views(this, s.tags.map((t) => ({ coordinate: () => Y(t.price) ?? -100, text: () => s.fmt(t.price),
+      textColor: () => vpTagText(t.color), backColor: () => t.color, visible: () => Y(t.price) != null })));
+  }
+  update() { if (this.p) this.p.requestUpdate(); }
+}
+
+// ---- ES levels on SPX (app.js: the study 'lvidx'): the future's daily levels converted to its cash index on a
+// free-data chart of the index, each day with its own basis, fixed at 08:31 CT (the server's index_levels.py works the
+// days out: GET /api/index_levels/{future}) -------------------------------------------------------------------------
+const IX_PAIRS = { ES: { index: 'SPX', charts: ['SPX', '^GSPC'], yahoo: 'ES=F' }, NQ: { index: 'NDX', charts: ['NDX', '^NDX'], yahoo: 'NQ=F' } };
+// The future whose levels a chart of its index takes ('ES' on SPX, 'NQ' on NDX), else null.
+const ixPairOf = (sym) => Object.keys(IX_PAIRS).find((f) => IX_PAIRS[f].charts.includes(String(sym || '').toUpperCase())) || null;
+// The Daily levels study's look to start with: P, R and S in the AMT Toolkit's level colors, P 2 px and the others 1;
+// each line's label its name (text: the name before each line's number, R: R1, R2...) and price.
+const IX_LOOK = { pivot: ['#eae857', 2, 'P'], res: ['#ff3333', 1, 'R'], sup: ['#00b300', 1, 'S'] };
+const IX_LABELS = ['price', 'es', 'none'];   // name and index price; and the future's level beside it; no labels
+// One chart's settings, as saved (what is missing or wrong: the default). pair: 'auto' (the chart's index: SPX takes
+// ES's, NDX NQ's), 'ES' or 'NQ'; prov: the provisional lines before 08:31; axis: the latest day's prices on the price
+// scale; pivot, res, sup: each kind's line (show, color, opacity, width, dash, text).
+function ixClean(o) {
+  const v = o && typeof o === 'object' ? o : {};
+  const hex = (c, d) => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : d);
+  const int = (n, lo, hi, d) => (Number.isInteger(n) && n >= lo && n <= hi ? n : d);
+  const line = (k) => {
+    const x = v[k] && typeof v[k] === 'object' ? v[k] : {}, [color, width, text] = IX_LOOK[k];
+    return { show: x.show !== false, color: hex(x.color, color), opacity: int(x.opacity, 0, 100, 100), width: int(x.width, 1, 4, width),
+      dash: ['solid', 'dashed', 'dotted'].includes(x.dash) ? x.dash : 'solid', text: typeof x.text === 'string' ? x.text.trim().slice(0, 12) : text };
+  };
+  return { pair: ['auto', 'ES', 'NQ'].includes(v.pair) ? v.pair : 'auto', prov: v.prov !== false, labels: IX_LABELS.includes(v.labels) ? v.labels : 'price',
+    axis: v.axis !== false, pivot: line('pivot'), res: line('res'), sup: line('sup') };
+}
+// The future a chart's copy takes: its pair, or by the chart (null: none for this chart).
+const ixFutureOf = (set, sym) => (set.pair === 'auto' ? ixPairOf(sym) : set.pair);
+const ixKind = (name) => (name === 'P' ? 'pivot' : name[0] === 'R' ? 'res' : 'sup');
+// A line's name on the chart: its kind's text, then its number (R1: "R1", or "SPX R1" with text "SPX R").
+const ixName = (name, set) => (name === 'P' ? set.pivot.text : `${set[ixKind(name)].text}${name.slice(1)}`);
+// What it draws from the server's answer (ans.days, oldest first): each day with lines on the chart's bars, from its first
+// bar to its close (j0, j1); the day still to open (no bars of it yet: before 08:30, the evening before) right of the
+// last bar (ahead). A provisional day is dashed, and left out with provisional lines off. On a D, W or M chart (cal) the
+// latest day only, from the last bar on. live: the clock is inside the latest day: its lines run on to the edge. Labels
+// and price-scale tags on the latest day drawn.
+function ixBuild(ans, bars, set, o = {}) {
+  const x = { days: [], latest: null };
+  if (!ans || !Array.isArray(ans.days) || !bars.length) return x;
+  const last = bars[bars.length - 1];
+  for (const d of ans.days) {
+    const day = { ...d, j0: -1, j1: -1, ahead: false, shown: false, prov: d.basis?.kind === 'provisional' };
+    x.days.push(day);
+    if (!d.basis || !d.lines?.length || (day.prov && !set.prov)) continue;
+    if (o.cal) { day.ahead = true; day.shown = true; continue; }
+    const j0 = barIndexFrom(bars, d.open), j1 = barIndexTo(bars, d.close - 1);
+    if (j0 >= 0 && j1 >= j0) { day.j0 = j0; day.j1 = j1; } else if (d.open > last.t) day.ahead = true; else continue;
+    day.shown = true;
+  }
+  if (o.cal) for (const d of x.days.slice(0, -1)) if (d.shown && x.days.slice(x.days.indexOf(d) + 1).some((e) => e.shown)) d.shown = false;
+  x.latest = [...x.days].reverse().find((d) => d.shown) || null;
+  if (x.latest) x.latest.live = x.latest.ahead || (o.now ?? Infinity) < x.latest.close;
+  return x;
+}
+// The words for a day's basis (or why it has none), as the legend says them: "basis 41.25 (08:31 CT, your ES feed and
+// Yahoo)"; "provisional basis 38.50 (Wed 15:00 CT close, your ES feed and Yahoo) until 08:31".
+function ixBasisText(d) {
+  const b = d?.basis;
+  if (!d) return '';
+  if (!b) return d.why || 'no levels';
+  const v = b.value.toFixed(2), from = `${b.es_name} and ${b.index_name}`;
+  if (b.kind === 'provisional') {
+    const day = new Date(`${b.from}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+    return `provisional basis ${v} (${day} ${b.minute} CT close, ${from}) until 08:31`;
+  }
+  const first = b.minute !== '08:31' ? `, the first minute both had${b.coarse ? ' (5-minute bars)' : ''}` : '';
+  return `basis ${v} (${b.minute} CT${first}, ${from}${b.note ? `; ${b.note}` : ''})`;
+}
+// The day of the answer at chart bar i (the latest day when i is past it or none holds it).
+function ixDayAt(x, i) {
+  return x.days.find((d) => d.shown && !d.ahead && d.j0 <= i && i <= d.j1) || null;
+}
+// Draws the lines (part 'lines') or their labels, the provisional caption and nothing else (part 'labels'). s: { x
+// (ixBuild's), bars, set, fmt, font, bg, dim, avoid }.
+function drawIxLevels(ctx, size, chart, series, s, part = 'lines') {
+  const ts = chart.timeScale(), half = ts.options().barSpacing / 2, W = size.width, n = s.bars.length;
+  const LX = (i) => ts.logicalToCoordinate(i), Y = (p) => series.priceToCoordinate(p), set = s.set;
+  const lastX = LX(n - 1), edgeX = (lastX ?? Infinity) + half + 4, edge = edgeX < W - 40;
+  const labels = [];
+  ctx.save();
+  for (const d of s.x.days) {
+    if (!d.shown) continue;
+    const latest = d === s.x.latest;
+    let x0, x1;
+    if (d.ahead) { if (lastX == null) continue; x0 = s.cal ? lastX - half : lastX + half; x1 = W; }
+    else {
+      const a = LX(d.j0), b = LX(d.j1);
+      if (a == null || b == null) continue;
+      x0 = a - half; x1 = latest && d.live ? W : b + half;
+    }
+    if (x1 < 0 || x0 > W || x1 <= x0) continue;
+    let top = null;
+    for (const [name, es, px] of d.lines) {
+      const st = set[ixKind(name)], y = Y(px);
+      if (!st.show || y == null) continue;
+      if (part === 'lines') {
+        ctx.strokeStyle = st.opacity >= 100 ? st.color : `${st.color}${Math.floor(st.opacity * 2.55).toString(16).padStart(2, '0')}`;
+        ctx.lineWidth = st.width;
+        ctx.setLineDash(orDash(d.prov ? 'dashed' : st.dash, st.width));
+        const yy = Math.round(y) + (st.width % 2 ? 0.5 : 0);
+        ctx.beginPath(); ctx.moveTo(Math.max(-2, x0), yy); ctx.lineTo(Math.min(W + 2, x1), yy); ctx.stroke();
+      } else if (latest && set.labels !== 'none' && y >= 0 && y <= size.height) {
+        const right = x1 >= W, left = right && edge;
+        labels.push({ x: left ? edgeX : Math.min(W, x1) - 2, left, right: W - 2, y, name: ixName(name, set), price: px,
+          priceText: set.labels === 'es' ? `${s.fmt(px)} (${s.future} ${s.fmt(es)})` : s.fmt(px), color: st.color });
+      }
+      if (latest && y >= 0 && (top == null || y < top)) top = y;
+    }
+    // a provisional day says so over its top line, whatever the labels
+    if (part === 'labels' && latest && d.prov && top != null) {
+      const right = x1 >= W, left = right && edge;
+      labels.push({ x: left ? edgeX : Math.min(W, x1) - 2, left, right: W - 2, y: Math.max(s.font + 4, top - s.font - 6), name: 'provisional basis',
+        price: -Infinity, priceText: `${d.basis.value.toFixed(2)} until 08:31`, color: s.dim });
+    }
+  }
+  if (part === 'labels' && labels.length) {
+    ctx.setLineDash([]);
+    ctx.font = `${s.font}px ${NUM_FONT}`;
+    ctx.textBaseline = 'middle';
+    const h = s.font + 4, under = (r) => (s.avoid || []).some((a) => r.x0 < a.x1 && a.x0 < r.x1 && r.top < a.y1 && a.y0 < r.top + h);
+    for (const l of orLabelLayout(ctx, labels, h)) {
+      if (under(l)) continue;   // under the legend or the data window
+      if (s.bg) { ctx.fillStyle = s.bg; ctx.fillRect(l.x0, l.top, l.w, h); }
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.text, l.x0 + 3, l.top + h / 2 + 0.5);
+    }
+  }
+  ctx.restore();
+}
+// Its lines (a layer of the chart), or (part 'labels') their labels and the latest day's price-scale tags, always in
+// front of the bars.
+class IxLevelsPrimitive {
+  constructor(getState, part = 'lines') {
+    this.getState = getState;
+    this.part = part;
+    this.p = null;
+    this.views = [{
+      zOrder: () => 'top',
+      renderer: () => (this.p ? {
+        draw: (target) => target.useMediaCoordinateSpace((scope) => {
+          const s = this.getState();
+          if (s && s.x.latest) drawIxLevels(scope.context, scope.mediaSize, this.p.chart, this.p.series, s, this.part);
+        }),
+      } : null),
+    }];
+  }
+  attached(p) { this.p = p; }
+  detached() { this.p = null; axisStack.drop(this); }
+  paneViews() { return this.views; }
+  priceAxisViews() {
+    const s = this.p && this.part === 'labels' ? this.getState() : null, d = s ? s.x.latest : null;
+    if (!s || !d || !s.set.axis) return axisStack.views(this, []);
+    const Y = (x) => this.p.series.priceToCoordinate(x);
+    const tags = d.lines.filter(([name]) => s.set[ixKind(name)].show).map(([name, , px]) => ({ px, color: s.set[ixKind(name)].color }));
+    return axisStack.views(this, tags.map((t) => ({ coordinate: () => Y(t.px) ?? -100, text: () => s.fmt(t.px),
+      textColor: () => vpTagText(t.color), backColor: () => t.color, visible: () => Y(t.px) != null })));
+  }
   update() { if (this.p) this.p.requestUpdate(); }
 }

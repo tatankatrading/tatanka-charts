@@ -2,7 +2,7 @@
    into order, sortable columns, quotes that flash as they change, arrow keys through the list, a details panel,
    and TradingView's .txt list import and export. The lists live on the server (PUT /api/watchlists, sent back to
    every open app, each save with a newer version); quotes arrive over the socket. Symbols are TradingView's: ES1! is
-   ES's front month. */
+   ES's front month, or for a future charted here the contract the chart is on (the server quotes only that one). */
 'use strict';
 
 const WL_SECTION = '###';
@@ -76,15 +76,80 @@ function wlVol(v) {
   const a = Math.abs(v);
   return a >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : a >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : a >= 1e3 ? `${(v / 1e3).toFixed(2)}K` : String(Math.round(v));
 }
+// A US stock's quote outside regular hours (the server's exthours.py): reg_close its last regular session's close, chg
+// and pct that session's change; ext, ext_chg, ext_pct, ext_t and ext_k ("pre" or "post") its last trade after that
+// close, if one came. During the session none of these: the quote is as for anything else.
+const WL_EXT = { pre: 'Pre-market', post: 'After hours' };
+const WL_COLS = ['chg', 'pct', 'xchg', 'xpct', 'vol'];   // the numbers ⋯ shows or hides (wlCols)
+// The header: Symbol, Last, Chg and Chg% on its first line; on a second line, when ticked, Vol under Last and the Ext
+// hours move under Chg and Chg% (as each row has them: style.css places them).
+const WL_HEAD = [['sym', 'Symbol'], ['last', 'Last'], ['chg', 'Chg'], ['pct', 'Chg%'], ['vol', 'Vol', 'Volume'],
+  ['xchg', 'Ext', 'Ext hours change: a US stock\'s pre-market or after-hours move from its regular close (pre or post)'],
+  ['xpct', 'Ext%', 'Ext hours %: a US stock\'s pre-market or after-hours move from its regular close, in % (pre or post)']];
+const WL_LINE2 = ['vol', 'xchg', 'xpct'];   // on the second line (a phone's third)
+const wlShown = (q) => (q?.reg_close != null ? q.reg_close : q?.last);   // Last: the regular session's price, as TradingView
+const wlSigned = (v, f) => (v == null || !Number.isFinite(v) ? '' : `${v > 0 ? '+' : ''}${f(v)}`);
+// When an extended-hours trade was: "17:41 CT" today, "Fri 18:59 CT" another day, on the app's clock (its time zone
+// menu; the computer's by default).
+const wlTimeFmt = new Map();
+function wlExtTime(t) {
+  if (!t) return '';
+  const A = typeof ax !== 'undefined' && ax?.zone ? ax : null, zone = A?.zone || 'America/Chicago';
+  if (!wlTimeFmt.has(zone)) {
+    const f = (o) => new Intl.DateTimeFormat('en-US', { timeZone: zone, ...o });
+    wlTimeFmt.set(zone, { ymd: f({ year: 'numeric', month: 'numeric', day: 'numeric' }), wk: f({ weekday: 'short' }),
+      hm: f({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) });
+  }
+  const F = wlTimeFmt.get(zone), z = A && typeof zs === 'function' ? zs(t) : 'CT';
+  return `${F.ymd.format(t) === F.ymd.format(Date.now()) ? '' : `${F.wk.format(t)} `}${F.hm.format(t)}${z ? ` ${z}` : ''}`;
+}
+// "After hours 304.45 +9.17 +3.11% (17:41 CT)": the words of a quote's extended-hours move, d its decimals; '' without one.
+function wlExtLine(q, d) {
+  if (!q?.ext_k || q.ext == null) return '';
+  const t = wlExtTime(q.ext_t);
+  return `${WL_EXT[q.ext_k] || q.ext_k} ${wlNum(q.ext, d)} ${wlSigned(q.ext_chg, (v) => wlNum(v, d))} ${wlSigned(q.ext_pct, (v) => `${v.toFixed(2)}%`)}${t ? ` (${t})` : ''}`;
+}
+
+// Where a quote came from (its src), in words.
+const WL_SRC = { ninjatrader: 'NinjaTrader', ibkr: 'IBKR', alpaca: 'Alpaca (IEX)', coinbase: 'Coinbase', yahoo: 'Yahoo', fred: 'FRED', eia: 'EIA', data: 'your data', sim: 'simulated' };
+// The details panel's Contract line for a future: the contract the price shown is of. q: its quote as the server sent
+// it (one with no price: a chart future just rolled, its new contract not quoted yet); dt: the server's details
+// (contract: the chart's, roll: how it rolls, skipped: the sources quoting another month of it, left out); live: a
+// future charted here. Its quote is only ever of the contract it is charted on (the server leaves out any other
+// month's), so with no price the line says so, and which sources quote another month. Any other future is its
+// source's front month, named when the source names it. '' when there is nothing to say (a live future whose chart
+// and quote name no contract yet).
+function wlContractLine(q, dt, live) {
+  const priced = q?.last != null, src = WL_SRC[q?.src] || q?.src || 'its source';
+  if (live) {
+    const chart = q?.chart ?? dt?.contract ?? null;
+    const how = dt?.roll === 'dates' ? "on NinjaTrader's dates" : !dt?.roll || dt.roll === 'volume' ? 'by volume' : `fixed: ${dt.roll}`;
+    if (priced && chart) return `${q.contract || chart} · the chart's contract, rolls ${how}`;
+    if (priced) return q.contract ? `${q.contract}, ${src}'s front month (the chart has not named its contract yet) · rolls ${how}` : '';
+    if (!chart) return '';
+    const left = (dt?.skipped || []).map((x) => `${WL_SRC[x.src] || x.src}'s ${x.contract || 'of a month it does not name'}`);
+    return `${chart} · the chart's contract, rolls ${how} · no quote of it now${left.length ? ` (left out, another month: ${left.join(', ')})` : ''}`;
+  }
+  if (!priced) return '';
+  return q.contract ? `${q.contract} · ${src}'s front month${q.src === 'ninjatrader' ? ' (its roll dates)' : ''}`
+    : `${src}'s front month (it does not say which month)`;
+}
 
 function createWatchlist(env) {
   const root = env.root, $q = (s) => root.querySelector(s);
   const scroll = $q('.wl-scroll'), body = $q('.wl-body'), head = $q('.wl-head'), detail = $q('#wl-detail');
   const readJson = (k, d) => { try { return JSON.parse(env.local.get(k, '')) ?? d; } catch { return d; } };
+  head.replaceChildren(...WL_HEAD.map(([c, label, title]) => {   // the page's header, with Vol and the Ext hours move
+    const x = document.createElement('span');
+    x.dataset.col = c;
+    x.textContent = label;
+    if (title) x.title = title;
+    return x;
+  }));
   const W = {
     doc: null, listId: env.local.get('wlList', ''), sel: -1,
     sort: readJson('wlSort', null),                                   // { col, dir: 1 | -1 }
-    cols: { chg: true, pct: true, vol: false, ...readJson('wlCols', {}) },
+    cols: { chg: true, pct: true, xchg: false, xpct: false, vol: false, ...readJson('wlCols', {}) },   // xchg, xpct: Ext hours
     collapsed: readJson('wlCollapsed', {}),                           // list id -> [section names]
     detailOpen: env.local.get('wlDetail', matchMedia('(max-width: 760px)').matches ? '0' : '1') !== '0',
     editing: false, rows: new Map(), secs: new Map(), byKey: new Map(), press: null, drag: null, pending: null,
@@ -138,10 +203,12 @@ function createWatchlist(env) {
   }
   function quoteOf(sym) {
     const Q = env.quotes();
-    if (!wlIsFormula(sym)) return Q[quoteKey(wlBare(sym))] || null;
-    const b = wlBare(sym), last = wlEval(b, (t) => Q[quoteKey(t)]?.last ?? NaN);
+    if (!wlIsFormula(sym)) { const q = Q[quoteKey(wlBare(sym))]; return q?.last != null ? q : null; }   // none: a rolled chart future's, until its new contract's comes
+    // its parts' regular-session prices and the closes their change is from (a stock outside regular hours: its close
+    // and the one before), so the formula's change is the regular session's too
+    const b = wlBare(sym), last = wlEval(b, (t) => wlShown(Q[quoteKey(t)]) ?? NaN);
     if (!Number.isFinite(last)) return null;
-    const prev = wlEval(b, (t) => Q[quoteKey(t)]?.prev ?? NaN), chg = Number.isFinite(prev) ? last - prev : null;
+    const prev = wlEval(b, (t) => Q[quoteKey(t)]?.reg_prev ?? Q[quoteKey(t)]?.prev ?? NaN), chg = Number.isFinite(prev) ? last - prev : null;
     const rts = wlTokens(sym).map((t) => Q[quoteKey(t)]?.rt);   // as current as its least current part
     return { last, prev: Number.isFinite(prev) ? prev : null, chg, pct: chg != null && prev ? chg / Math.abs(prev) * 100 : null, vol: null,
       ts: Math.min(...wlTokens(sym).map((t) => Q[quoteKey(t)]?.ts ?? 0)), formula: true,
@@ -149,7 +216,7 @@ function createWatchlist(env) {
   }
   // How current a quote is (the server says: live, delayed, closed, eod or sim): the marker after the symbol.
   const RT = { live: ['●', 'Live'], delayed: ['D', 'Delayed'], closed: ['◐', 'Not trading now'], eod: ['E', 'End-of-day data'], sim: ['S', 'Simulated'] };
-  const SRC = { ninjatrader: 'NinjaTrader', ibkr: 'IBKR', alpaca: 'Alpaca (IEX)', coinbase: 'Coinbase', yahoo: 'Yahoo', fred: 'FRED', eia: 'EIA', data: 'your data', sim: 'simulated' };
+  const SRC = WL_SRC;
   function rtText(q) {
     if (!q?.rt || !RT[q.rt]) return '';
     const age = Math.max(0, Date.now() - (q.ts || 0)), min = Math.round(age / 60000);
@@ -166,11 +233,17 @@ function createWatchlist(env) {
   const isClosed = (sec) => sec.head >= 0 && (W.collapsed[list().id] || []).includes(sec.name);
 
   // ---- rendering ---------------------------------------------------------------------------------------------
+  // Four columns at most, at their full size whatever is ticked: Symbol, Last, Chg and Chg%. Vol and the Ext hours move
+  // go on a second line in them (Vol under Last, Ext under Chg, Ext% under Chg%), so a column is there when either of its
+  // lines is ticked. Its grid line's name places the cells (style.css: grid-column: chg).
   function setCols() {
-    const weight = { chg: 0.9, pct: 0.85, vol: 0.85 }, shown = ['chg', 'pct', 'vol'].filter((c) => W.cols[c]);
-    root.style.setProperty('--wl-cols', ['minmax(0, 1fr)', 'minmax(0, 1.2fr)', ...shown.map((c) => `minmax(0, ${weight[c]}fr)`)].join(' '));
-    root.classList.toggle('wide', shown.length > 2);   // four number columns: a smaller font fits them
-    for (const c of ['chg', 'pct', 'vol']) root.classList.toggle(`hide-${c}`, !W.cols[c]);
+    // with a second line, Chg and Chg% a little wider for "post -125.40" and "post -11.83%" (an earnings night's)
+    const C = W.cols, two = WL_LINE2.some((c) => C[c]);
+    const slots = [['sym', two ? 1.15 : 1.1], ['last', two ? 1.05 : 1.1], ...(C.chg || C.xchg ? [['chg', two ? 1 : 0.9]] : []), ...(C.pct || C.xpct ? [['pct', two ? 1.05 : 0.9]] : [])];
+    root.style.setProperty('--wl-cols', slots.map(([n, w]) => `[${n}] minmax(0, ${w}fr)`).join(' '));
+    root.classList.toggle('stacked', two);   // the header's second line
+    for (const c of WL_COLS) root.classList.toggle(`hide-${c}`, !C[c]);
+    W.rows.forEach(lines);
     head.querySelectorAll('[data-col]').forEach((s) => {
       s.classList.toggle('asc', W.sort?.col === s.dataset.col && W.sort.dir > 0);
       s.classList.toggle('desc', W.sort?.col === s.dataset.col && W.sort.dir < 0);
@@ -184,13 +257,13 @@ function createWatchlist(env) {
     r.classList.toggle('sel', i === W.sel);
     r.title = nm ? `${b} · ${nm}` : b;
     r.innerHTML = '<span class="grip" aria-hidden="true">⋮⋮</span><span class="sym"><i class="flag"></i><span class="tk"></span><i class="rt"></i></span>'
-      + '<span class="nm"></span><span class="c last"></span><span class="c chg"></span><span class="c pct"></span><span class="c vol"></span>';
+      + '<span class="nm"></span><span class="c last"></span><span class="c chg"></span><span class="c pct"></span><span class="c vol"></span><span class="c xchg"></span><span class="c xpct"></span>';
     r.querySelector('.tk').textContent = b;
     r.querySelector('.nm').textContent = nm || '';
     const f = W.doc.flags?.[b];
     if (f) r.querySelector('.flag').classList.add(`f-${f}`);
     const cells = { last: r.querySelector('.last'), chg: r.querySelector('.chg'), pct: r.querySelector('.pct'), vol: r.querySelector('.vol'),
-      rt: r.querySelector('.rt') };
+      xchg: r.querySelector('.xchg'), xpct: r.querySelector('.xpct'), rt: r.querySelector('.rt') };
     return { el: r, sym, cells, last: null };
   }
   function secEl(sec) {
@@ -250,7 +323,9 @@ function createWatchlist(env) {
     const r = W.rows.get(i);
     if (col === 'sym') return wlBare(r.sym);
     const q = quoteOf(r.sym);
-    return q?.[col === 'pct' ? 'pct' : col] ?? null;
+    if (col === 'last') return wlShown(q) ?? null;
+    if (col === 'xchg' || col === 'xpct') return q?.ext_k ? q[col === 'xchg' ? 'ext_chg' : 'ext_pct'] ?? null : null;   // none: at the bottom
+    return q?.[col] ?? null;
   };
   // Puts the elements in list order (sorted within each section when a column is sorted); collapsed rows leave.
   function arrange() {
@@ -291,30 +366,53 @@ function createWatchlist(env) {
       c.last.textContent = '—';
       c.last.className = 'c last nodata';
       c.chg.textContent = c.pct.textContent = c.vol.textContent = c.rt.textContent = '';
+      paintExt(c, null);
+      lines(r);
       return;
     }
     c.rt.textContent = RT[q.rt]?.[0] || '';
     c.rt.className = `rt ${q.rt || ''}`;
     c.rt.title = rtText(q);
-    const d = decimals(r.sym, q.last, q), dir = q.chg > 0 ? 'up' : q.chg < 0 ? 'down' : '';
+    const px = wlShown(q), d = decimals(r.sym, px, q), dir = q.chg > 0 ? 'up' : q.chg < 0 ? 'down' : '';
     const now = performance.now();
-    if (r.last != null && q.last !== r.last && !(now - r.flashed < WL_FLASH_GAP_MS)) {   // flash the price the way it moved
+    if (r.last != null && px !== r.last && !(now - r.flashed < WL_FLASH_GAP_MS)) {   // flash the price the way it moved
       // A new animation name restarts it (two of each, taken in turn) with no forced layout; it fades an overlay's
       // opacity, which the compositor runs without repainting the row. Not again within WL_FLASH_GAP_MS: the fade
       // shows between flashes, while the number and the change's color below follow every tick.
       r.fl = !r.fl;
       r.flashed = now;
       c.last.classList.remove('fl-up', 'fl-dn', 'fl-up2', 'fl-dn2');
-      c.last.classList.add(`${q.last > r.last ? 'fl-up' : 'fl-dn'}${r.fl ? '2' : ''}`);
+      c.last.classList.add(`${px > r.last ? 'fl-up' : 'fl-dn'}${r.fl ? '2' : ''}`);
     }
-    r.last = q.last;
-    c.last.textContent = wlNum(q.last, d);
+    r.last = px;
+    c.last.textContent = wlNum(px, d);
+    c.last.title = q.reg_close != null ? `At close${q.ext_k ? `. ${wlExtLine(q, d)}` : ''}` : '';
     c.last.classList.remove('nodata');
     c.chg.textContent = q.chg == null ? '' : `${q.chg > 0 ? '+' : ''}${wlNum(q.chg, d)}`;
     c.pct.textContent = q.pct == null ? '' : `${q.pct > 0 ? '+' : ''}${q.pct.toFixed(2)}%`;
     c.chg.className = `c chg ${dir}`;
     c.pct.className = `c pct ${dir}`;
     c.vol.textContent = wlVol(q.vol);
+    paintExt(c, q, d);
+    lines(r);
+  }
+  // A row's second line (a phone's third): Vol, and a US stock's pre- or after-hours move, each when ticked and there is
+  // one. Without either the row keeps one line: a future with Vol off, a stock in the session with Vol off.
+  function lines(r) {
+    const C = W.cols, c = r.cells;
+    r.el.classList.toggle('two', !!((C.vol && c.vol.textContent) || ((C.xchg || C.xpct) && c.xchg.dataset.k)));
+  }
+  // The Ext hours cells: the move from the regular close with its sign, "pre" or "post" before it (CSS, from data-k);
+  // empty in the session or with no trade since the close.
+  function paintExt(c, q, d) {
+    const on = !!(q?.ext_k && q.ext != null), dir = on ? (q.ext_chg > 0 ? 'up' : q.ext_chg < 0 ? 'down' : '') : '';
+    c.xchg.textContent = on ? wlSigned(q.ext_chg, (v) => wlNum(v, d)) : '';
+    c.xpct.textContent = on ? wlSigned(q.ext_pct, (v) => `${v.toFixed(2)}%`) : '';
+    for (const x of [c.xchg, c.xpct]) {
+      x.className = `c ${x === c.xchg ? 'xchg' : 'xpct'} ${dir}`;
+      if (on) x.dataset.k = q.ext_k; else delete x.dataset.k;
+      x.title = on ? wlExtLine(q, d) : '';
+    }
   }
   function markActive() {
     const cur = env.current();
@@ -398,17 +496,41 @@ function createWatchlist(env) {
     if (q) {
       const last = document.createElement('span'), chg = document.createElement('span');
       last.className = 'wd-last';
-      last.textContent = wlNum(q.last, d);
+      last.textContent = wlNum(wlShown(q), d);
       chg.className = `wd-chg ${q.chg > 0 ? 'up' : q.chg < 0 ? 'down' : ''}`;
       chg.textContent = q.chg == null ? '' : `${q.chg > 0 ? '+' : ''}${wlNum(q.chg, d)}${q.pct == null ? '' : `  ${q.pct > 0 ? '+' : ''}${q.pct.toFixed(2)}%`}`;   // a formula from 0: no %
+      if (q.reg_close != null) {   // a stock outside regular hours: its close, then its move since (as the top row)
+        const lbl = document.createElement('span');
+        lbl.className = 'wd-lbl';
+        lbl.textContent = 'At close';
+        pxl.append(lbl);
+      }
       pxl.append(last, chg);
+      if (q.ext_k && q.ext != null) {
+        const ext = document.createElement('div'), lbl = document.createElement('span'), px = document.createElement('span'), mv = document.createElement('span');
+        ext.className = 'wd-ext';
+        lbl.className = 'wd-lbl';
+        lbl.textContent = WL_EXT[q.ext_k] || q.ext_k;
+        px.className = 'wd-xpx';
+        px.textContent = wlNum(q.ext, d);
+        mv.className = `wd-chg ${q.ext_chg > 0 ? 'up' : q.ext_chg < 0 ? 'down' : ''}`;
+        mv.textContent = `${wlSigned(q.ext_chg, (v) => wlNum(v, d))}  ${wlSigned(q.ext_pct, (v) => `${v.toFixed(2)}%`)}`;
+        const t = document.createElement('span');
+        t.className = 'wd-xt';
+        t.textContent = wlExtTime(q.ext_t);
+        ext.append(lbl, px, mv, t);
+        pxl.append(ext);
+      }
       const age = Date.now() - q.ts, when = q.ts ? ax.clock.format(q.ts) : '';
       const asOf = wlSeries(q.src) && q.ts ? `as of ${new Date(q.ts).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' })}` : '';
-      meta.textContent = [rtText(q), q.prev != null && `${wlSeries(q.src) ? 'Before' : q.settle_t ? 'Settlement' : 'Prev close'} ${wlNum(q.prev, d)}${q.settle_t ? ` (${wlSettleTime(q.settle_t)})` : ''}`, q.vol != null && `Vol ${wlVol(q.vol)}`,
+      const prev = q.reg_prev ?? q.prev;   // what the change is from: outside regular hours, the close before the last one
+      meta.textContent = [rtText(q), prev != null && `${wlSeries(q.src) ? 'Before' : q.settle_t ? 'Settlement' : 'Prev close'} ${wlNum(prev, d)}${q.settle_t ? ` (${wlSettleTime(q.settle_t)})` : ''}`, q.vol != null && `Vol ${wlVol(q.vol)}`,
         q.formula ? 'computed from its parts' : '', asOf || (when && `${age > 120e3 ? 'last quote' : 'quote'} ${when} ${zs(q.ts)}`)].filter(Boolean).join(' · ');
     } else {
+      const raw = wlIsFormula(sym) ? null : env.quotes()[quoteKey(b)];
       meta.textContent = wlIsFormula(sym) ? 'Waiting for quotes on every part of this formula.'
-        : WL_FUT.test(b) ? 'No quote yet: NinjaTrader quotes the futures your data connection carries, once the add-on is running.'
+        : raw?.chart ? `No quote of ${raw.chart} yet, the contract the chart is on: its price shows here once a source quotes it.`
+        : WL_FUT.test(b) || isLive(chart) ? 'No quote yet: NinjaTrader quotes the futures your data connection carries, once the add-on is running.'
           : b.startsWith('FRED:') ? 'Asking FRED for this series…'
           : b.startsWith('EIA:') ? 'Asking EIA for this series (it needs a free API key: Connections > EIA)…'
           : b.startsWith('DATA:') ? 'Reading this series (Connections > Data, its symbol)…'
@@ -458,9 +580,10 @@ function createWatchlist(env) {
     if (dt.w52) row('52 wk', range(dt.w52[0], dt.w52[1]));
     const perf = Object.entries(dt.perf || {});
     if (perf.length) row('Perf', ...perf.map(([k, v]) => span(`${k} ${v > 0 ? '+' : ''}${v.toFixed(1)}%`, `wd-pf ${v > 0 ? 'up' : v < 0 ? 'down' : ''}`)));
-    if (dt.contract) {   // a live future, once NinjaTrader said which contract
-      const how = dt.roll === 'dates' ? "on NinjaTrader's dates" : !dt.roll || dt.roll === 'volume' ? 'by volume' : `fixed: ${dt.roll}`;
-      row('Contract', span(`${dt.contract || '—'} · rolls ${how}`, 'wd-v'));
+    const b = wlBare(sym), live = isLive(chartFor(sym));
+    if (live || WL_FUT.test(b)) {   // a future: the contract its price is of (the chart's, for a live one)
+      const line = wlContractLine(wlIsFormula(sym) ? null : env.quotes()[quoteKey(b)], dt, live);
+      if (line) row('Contract', span(line, 'wd-v'));
     }
     if (dt.earnings) row('Earnings', span(new Date(`${dt.earnings.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), 'wd-v'));
     return box;
@@ -792,8 +915,10 @@ function createWatchlist(env) {
     env.menu(...at($q('#wl-more')), [
       { label: 'Add section…', fn: () => addSection() },
       { label: W.editing ? 'Done editing' : 'Edit list: drag to reorder', fn: () => setEditing(!W.editing) },
-      'sep', col('chg', 'Change column'), col('pct', 'Change % column'), col('vol', 'Volume column'),
-      'sep', ...[['sym', 'Symbol'], ['last', 'Last'], ['pct', 'Change %']].map(([c, l]) => ({   // a phone has no headers to click
+      // Vol and the Ext hours move are no columns of their own: a second line under Last, Chg and Chg%
+      'sep', col('chg', 'Change column'), col('pct', 'Change % column'), col('vol', 'Volume'), col('xchg', 'Ext hours change'), col('xpct', 'Ext hours %'),
+      'sep', ...[['sym', 'Symbol'], ['last', 'Last'], ['pct', 'Change %'], ...(W.cols.vol ? [['vol', 'Volume']] : []),
+        ...(W.cols.xchg || W.cols.xpct ? [['xpct', 'Ext hours %']] : [])].map(([c, l]) => ({   // a phone has no headers to click
         label: `Sort by ${l}${W.sort?.col === c ? (W.sort.dir > 0 ? ' ▲' : ' ▼') : ''}`, check: W.sort?.col === c, fn: () => setSort(c) })),
       ...(W.sort ? ['sep', { label: 'Clear sort (list order)', fn: () => { W.sort = null; env.local.set('wlSort', 'null'); setCols(); arrange(); } }] : []),
     ], $q('#wl-more'));
@@ -880,7 +1005,7 @@ function createWatchlist(env) {
   });
   function dragTo(y) {
     const g = W.drag, sr = scroll.getBoundingClientRect();
-    if (y < sr.top + 28) scroll.scrollTop -= 10; else if (y > sr.bottom - 20) scroll.scrollTop += 10;
+    if (y < sr.top + (head.offsetHeight || 26) + 2) scroll.scrollTop -= 10; else if (y > sr.bottom - 20) scroll.scrollTop += 10;
     const kids = [...body.children].filter((x) => x.dataset.i != null && !x.classList.contains('dragging')
       && (!g.section || x.classList.contains('wl-sec')));   // a section moves between sections
     let target = null;

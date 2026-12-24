@@ -7,10 +7,17 @@
    the settings that are not a chart's own, such as the alert switches and the levels file; optional), symbolShared (a
    Set: those of them that are the same on every chart of the symbol, such as the AMT Toolkit's alert settings and Gap
    Analysis' alert switches; optional), allNote() (what Apply to all charts' question adds; optional) }. The settings are each chart's; Apply to all charts puts the
-   shown ones on every chart (env.allCharts). */
+   shown ones on every chart (env.allCharts). The standard indicators (EMA, RSI, ...) are one adapter per copy on the
+   chart, with std: true (their defaults are this app's, not NinjaTrader's: defaultsName), allMessage() (Apply to all
+   charts' question) and three more kinds of setting: plot (a line, histogram, dots or candles: shown, color, opacity,
+   width, line style), fill (shown, color, opacity) and levels (a list of horizontal lines, each its value, color,
+   opacity, width, line style, shown; added and removed here). The Opening range and session levels study adds two: a
+   plot with nocolor (its color is another setting's) or text (a label typed beside it), and orwins (its windows: each
+   shown, its minutes, where it starts, its color; added and removed here). */
 'use strict';
 
 const IND_DASHES = ['Solid', 'Dash', 'Dot', 'DashDot', 'DashDotDot'];
+const IND_STYLES = [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']];   // a standard indicator's line style
 
 function createIndicatorsDialog(env) {
   const dlg = env.root, $q = (s) => dlg.querySelector(s);
@@ -47,6 +54,7 @@ function createIndicatorsDialog(env) {
     if (JSON.stringify(v) === JSON.stringify(a.defaults()[x.name])) delete d[x.name]; else d[x.name] = v;
   }
   const ntDef = (a, name) => (a.ntDefaults ? a.ntDefaults() : a.defaults())[name];
+  const defName = (a) => a.defaultsName || "NinjaTrader's defaults";   // what the marks and Reset go back to
   // changed from NinjaTrader's default (not from where the chart started): what the marks and counts show
   const changed = (a, x) => (isSym(a, x.name) ? false : JSON.stringify(value(a, x)) !== JSON.stringify(ntDef(a, x.name)));
   const nChanged = (a) => (a.schema() || []).filter((x) => changed(a, x)).length;
@@ -76,8 +84,21 @@ function createIndicatorsDialog(env) {
   const hexOpacity = (h) => (h.length === 9 ? Math.round(parseInt(h.slice(7), 16) / 255 * 100) : 100);
   const withOpacity = (hex, pct) => (pct >= 100 ? hex : `${hex}${Math.round(pct / 100 * 255).toString(16).padStart(2, '0')}`);
 
+  // What another setting's change does to rows beside it: x.moves gives the settings that go with it (a size with its unit),
+  // x.redo the rows drawn again; x.greyed says why a row's colors do nothing now, or ''.
+  const getter = (a) => (name) => value(a, { name });
+  function others(a, x, now, was) {
+    for (const [k, nv] of Object.entries(x.moves?.(now, was, getter(a)) || {})) setValue(a, { name: k }, nv);
+    for (const name of x.redo || []) {
+      const y = (a.schema() || []).find((s) => s.name === name), row = body.querySelector(`.set[data-name="${name}"]`);
+      if (!y || !row) continue;
+      row.children[1].replaceWith(control(a, y, row));
+      row.classList.toggle('changed', changed(a, y));
+      row.classList.remove('bad');
+    }
+  }
   function control(a, x, row) {
-    const v = value(a, x), done = (nv) => { setValue(a, x, nv); row.classList.toggle('changed', changed(a, x)); row.classList.remove('bad'); info(); };
+    const v = value(a, x), done = (nv) => { const was = value(a, x); setValue(a, x, nv); row.classList.toggle('changed', changed(a, x)); row.classList.remove('bad'); others(a, x, nv, was); info(); };
     let c;
     if (x.type === 'bool') {
       c = el('input', { type: 'checkbox', checked: !!v });
@@ -85,8 +106,23 @@ function createIndicatorsDialog(env) {
     } else if (x.choices) {
       c = el('select');
       c.append(...x.choices.map((o) => new Option(o, o)));
+      if (x.custom) {   // and one to type (x.custom.check: its value, or what is wrong with it), as TradingView's custom intervals
+        if (!x.choices.includes(v)) c.append(new Option(v, v));
+        c.append(new Option(x.custom.label, x.custom.label));
+      }
       c.value = v;
-      c.onchange = () => done(c.value);
+      let was = v;
+      c.onchange = async () => {
+        if (!x.custom || c.value !== x.custom.label) { was = c.value; done(c.value); return; }
+        c.value = was;
+        const text = await env.ask({ title: x.custom.title || x.label, value: '', ok: 'OK', placeholder: x.custom.placeholder || '', message: x.custom.message || '' });
+        if (text == null || !String(text).trim()) return;
+        const r = x.custom.check(text);
+        if (r.error) { row.classList.add('bad'); env.toast(r.error); return; }
+        if (![...c.options].some((o) => o.value === r.value)) c.insertBefore(new Option(r.value, r.value), c.lastChild);
+        c.value = was = r.value;
+        done(r.value);
+      };
     } else if (x.type === 'int' || x.type === 'float') {
       c = el('input', { type: 'number', value: v, step: x.type === 'int' ? 1 : 'any' });
       if (x.min != null) c.min = x.min;
@@ -132,7 +168,8 @@ function createIndicatorsDialog(env) {
       };
       c.append(pick, op, '%');
     } else if (x.type === 'color') {
-      c = el('input', { type: 'color', value: v });
+      const why = x.greyed?.(getter(a)) || '';
+      c = el('input', { type: 'color', value: v, disabled: !!why, title: why });
       c.setAttribute('aria-label', `${x.label} color`);
       c.onchange = () => done(c.value);
     } else if (x.type === 'stroke') {   // NinjaTrader's Stroke: color, dash style, width (nowidth: another setting's), opacity
@@ -154,6 +191,151 @@ function createIndicatorsDialog(env) {
       pick.onchange = dash.onchange = w.onchange = set;
       c.append(pick, dash, w);
       if (op) { op.onchange = set; c.append(op, '%'); c.classList.add('wide'); }
+    } else if (x.type === 'plot') {   // a standard indicator's plot: shown, color(s), opacity, width (dots: size), line style
+      c = el('span', { className: 'col wide plot' });
+      const box = el('input', { type: 'checkbox', checked: v.show !== false }), lab = el('label', { className: 'chk' });
+      const pick = x.nocolor ? null : el('input', { type: 'color', value: v.color }), two = v.color2 != null ? el('input', { type: 'color', value: v.color2 }) : null;
+      const txt = x.text ? el('input', { type: 'text', value: v.text ?? '', maxLength: 40, className: 'plot-txt', spellcheck: false, autocomplete: 'off', title: 'Its label on the chart' }) : null;
+      const op = el('input', { type: 'number', min: 0, max: 100, step: 1, value: v.opacity ?? 100, title: 'Opacity %' });
+      const lined = x.kind !== 'hist' && x.kind !== 'candle' && !x.noline, why = x.greyed?.(getter(a)) || '';
+      for (const e of [pick, two]) if (e && why) Object.assign(e, { disabled: true, title: why });
+      const w = lined ? el('input', { type: 'number', min: 1, max: 4, step: 1, value: v.width, title: x.kind === 'dots' ? 'Size' : 'Width' }) : null;
+      const dash = lined && x.kind !== 'dots' ? el('select') : null;
+      box.setAttribute('aria-label', `${x.label}: shown`);
+      pick?.setAttribute('aria-label', `${x.label} color`);
+      txt?.setAttribute('aria-label', `${x.label} label`);
+      two?.setAttribute('aria-label', `${x.label} ${x.kind === 'candle' ? 'falling' : 'below zero'} color`);
+      op.setAttribute('aria-label', `${x.label} opacity, percent`);
+      w?.setAttribute('aria-label', `${x.label} ${x.kind === 'dots' ? 'size' : 'width'}`);
+      if (dash) {
+        dash.append(...IND_STYLES.map(([k, t]) => new Option(t, k)));
+        dash.value = v.dash;
+        dash.setAttribute('aria-label', `${x.label} line style`);
+      }
+      const set = () => {
+        const o = Number(op.value), n = w ? Number(w.value) : v.width;
+        if (!(Number.isInteger(o) && o >= 0 && o <= 100)) { row.classList.add('bad'); env.toast('Opacity 0 to 100'); return; }
+        if (!(Number.isInteger(n) && n >= 1 && n <= 4)) { row.classList.add('bad'); env.toast(`${x.kind === 'dots' ? 'Size' : 'Width'} 1 to 4`); return; }
+        done({ ...v, show: box.checked, color: pick ? pick.value : v.color, ...(two ? { color2: two.value } : {}), opacity: o, width: n, ...(dash ? { dash: dash.value } : {}),
+          ...(txt ? { text: txt.value.trim().slice(0, 40) } : {}) });
+      };
+      for (const e of [box, pick, two, op, w, dash, txt]) if (e) e.onchange = set;
+      lab.append(box, el('span', { className: 'shw', textContent: ' Show' }));
+      c.append(lab, ...(pick ? [pick] : []), ...(two ? [two] : []), op, '%', ...(w ? [w, x.kind === 'dots' ? 'size' : 'px'] : []), ...(dash ? [dash] : []), ...(txt ? [txt] : []));
+    } else if (x.type === 'fill') {   // a fill: shown, color, opacity
+      c = el('span', { className: 'col' });
+      const box = el('input', { type: 'checkbox', checked: !!v.show }), lab = el('label', { className: 'chk' });
+      const pick = el('input', { type: 'color', value: v.color }), op = el('input', { type: 'number', min: 0, max: 100, step: 1, value: v.opacity, title: 'Opacity %' });
+      box.setAttribute('aria-label', `${x.label}: shown`);
+      pick.setAttribute('aria-label', `${x.label} color`);
+      op.setAttribute('aria-label', `${x.label} opacity, percent`);
+      box.onchange = pick.onchange = op.onchange = () => {
+        const o = Number(op.value);
+        if (!(Number.isInteger(o) && o >= 0 && o <= 100)) { row.classList.add('bad'); env.toast('Opacity 0 to 100'); return; }
+        done({ show: box.checked, color: pick.value, opacity: o });
+      };
+      lab.append(box, el('span', { className: 'shw', textContent: ' Show' }));
+      c.append(lab, pick, op, '%');
+    } else if (x.type === 'levels') {   // horizontal lines: each its shown, value, color, opacity, width, style; + Add, ✕
+      c = el('div', { className: 'lvls' });
+      const list = (v || []).map((lv) => ({ ...lv }));
+      const draw = () => {
+        const save = () => done(list.map((lv) => ({ ...lv })));
+        c.replaceChildren(...list.map((lv, i) => {
+          const r = el('div', { className: 'lvl' }), name = `Level ${i + 1}`;
+          const box = el('input', { type: 'checkbox', checked: lv.show !== false }), val = el('input', { type: 'number', step: 'any', value: lv.value });
+          const pick = el('input', { type: 'color', value: lv.color }), op = el('input', { type: 'number', min: 0, max: 100, step: 1, value: lv.opacity, title: 'Opacity %' });
+          const w = el('input', { type: 'number', min: 1, max: 4, step: 1, value: lv.width, title: 'Width' }), dash = el('select');
+          const del = el('button', { type: 'button', className: 'lvl-x', textContent: '✕', title: 'Remove this level' });
+          dash.append(...IND_STYLES.map(([k, t]) => new Option(t, k)));
+          dash.value = lv.dash;
+          box.setAttribute('aria-label', `${name}: shown`);
+          val.setAttribute('aria-label', `${name} value`);
+          pick.setAttribute('aria-label', `${name} color`);
+          op.setAttribute('aria-label', `${name} opacity, percent`);
+          w.setAttribute('aria-label', `${name} width`);
+          dash.setAttribute('aria-label', `${name} line style`);
+          del.setAttribute('aria-label', `Remove level ${lv.value}`);
+          const set = () => {
+            const n = Number(val.value), o = Number(op.value), ww = Number(w.value);
+            if (val.value === '' || !Number.isFinite(n)) { row.classList.add('bad'); env.toast(`${name}: a number`); return; }
+            if (!(Number.isInteger(o) && o >= 0 && o <= 100)) { row.classList.add('bad'); env.toast('Opacity 0 to 100'); return; }
+            if (!(Number.isInteger(ww) && ww >= 1 && ww <= 4)) { row.classList.add('bad'); env.toast('Width 1 to 4'); return; }
+            list[i] = { ...lv, value: n, show: box.checked, color: pick.value, opacity: o, width: ww, dash: dash.value };
+            save();
+          };
+          for (const e of [box, val, pick, op, w, dash]) e.onchange = set;
+          del.onclick = () => { list.splice(i, 1); save(); draw(); };
+          const lab = el('label', { className: 'chk' });
+          lab.append(box);
+          r.append(lab, val, pick, op, el('span', { className: 'unit', textContent: '%' }), w, el('span', { className: 'unit', textContent: 'px' }), dash, del);
+          return r;
+        }), (() => {
+          const add = el('button', { type: 'button', className: 'link lvl-add', textContent: '+ Add level', disabled: list.length >= (x.max || 12) });
+          add.onclick = () => {   // a new one at the middle of the others (or 0), as the last one looks
+            const vals = list.map((lv) => lv.value), last = list[list.length - 1] || x.newLevel || {};
+            list.push({ color: '#787b86', dash: 'dashed', width: 1, opacity: 100, ...last, show: true,
+              value: vals.length ? Number(((Math.max(...vals) + Math.min(...vals)) / 2).toFixed(4)) : 0 });
+            save();
+            draw();
+            c.querySelector('.lvl:last-of-type input[type=number]')?.focus();
+          };
+          return add;
+        })());
+      };
+      draw();
+    } else if (x.type === 'orwins') {   // opening range windows: each shown, its minutes, its start, its color; + Add, ✕
+      c = el('div', { className: 'lvls orwins' });
+      const list = (v || []).map((w) => ({ ...w })), presets = x.presets || [5, 15, 30, 60];
+      const draw = () => {
+        const save = () => done(list.map((w) => ({ ...w })));
+        c.replaceChildren(...list.map((w, i) => {
+          const r = el('div', { className: 'lvl' }), name = `Window ${i + 1}`, ends = x.ends || [], starts = x.starts || [['rth', 'RTH open'], ['globex', 'Globex open'], ['custom', 'Time (CT)']];
+          const custom = !w.to && !presets.includes(w.min), fixed = starts.some(([k]) => k === w.start);
+          const box = el('input', { type: 'checkbox', checked: w.on !== false }), len = el('select'), mins = el('input', { type: 'number', min: 1, max: x.max || 1380, step: 1, value: w.min, title: 'Minutes', hidden: !custom });
+          const at = el('select'), time = el('input', { type: 'time', value: /^\d\d:\d\d$/.test(w.start) ? w.start : '09:30', step: 60, hidden: !/^\d\d:\d\d$/.test(w.start), title: 'Start, CT' });
+          const pick = el('input', { type: 'color', value: w.color }), nm = el('input', { type: 'text', value: w.name || '', placeholder: 'Name', maxLength: 16, style: 'width:90px', title: 'Its name on the chart (empty: OR and its length)' });
+          const del = el('button', { type: 'button', className: 'lvl-x', textContent: '✕', title: 'Remove this window' });
+          len.append(...presets.map((m) => new Option(`${m} min`, String(m))), new Option('Other…', 'other'), ...ends.map(([k, t]) => new Option(t, k)));
+          len.value = w.to || (custom ? 'other' : String(w.min));
+          at.append(...starts.map(([k, t]) => new Option(t, k)));
+          at.value = fixed ? w.start : 'custom';
+          for (const [e, what] of [[box, 'shown'], [len, 'length'], [mins, 'minutes'], [at, 'start'], [time, 'start time, CT'], [pick, 'color'], [nm, 'name']]) e.setAttribute('aria-label', `${name} ${what}`);
+          del.setAttribute('aria-label', `Remove window ${i + 1}`);
+          const set = () => {
+            const to = ends.some(([k]) => k === len.value) ? len.value : '', m = to ? w.min : len.value === 'other' ? Number(mins.value) : Number(len.value), hm = time.value.slice(0, 5);
+            mins.hidden = len.value !== 'other';
+            time.hidden = at.value !== 'custom';
+            if (!(Number.isInteger(m) && m >= 1 && m <= (x.max || 1380))) { row.classList.add('bad'); env.toast(`${name}: minutes, a whole number from 1 to ${x.max || 1380}`); return; }
+            if (at.value === 'custom' && !/^\d\d:\d\d$/.test(hm)) { row.classList.add('bad'); env.toast(`${name}: a start time, HH:MM in CT`); return; }
+            if (at.value === 'custom' && hm >= '16:00' && hm < '17:00') { row.classList.add('bad'); env.toast(`${name}: 16:00 to 17:00 CT is the daily break, nothing trades then`); return; }
+            if (len.value === 'other' && presets.includes(m)) len.value = String(m);
+            mins.value = m;
+            const { name: _, to: __, ...rest } = w, next = { ...rest, on: box.checked, min: m, start: at.value === 'custom' ? hm : at.value, color: pick.value, ...(to ? { to } : {}), ...(nm.value.trim() ? { name: nm.value.trim() } : {}) };
+            const why = x.bad?.(next);
+            if (why) { row.classList.add('bad'); env.toast(`${name}: ${why}`); return; }
+            list[i] = next;
+            row.classList.remove('bad');
+            save();
+          };
+          for (const e of [box, len, mins, at, time, pick, nm]) e.onchange = set;
+          del.onclick = () => { list.splice(i, 1); save(); draw(); };
+          const lab = el('label', { className: 'chk' });
+          lab.append(box);
+          r.append(lab, len, mins, at, time, pick, nm, del);
+          return r;
+        }), (() => {
+          const add = el('button', { type: 'button', className: 'link lvl-add', textContent: '+ Add window', disabled: list.length >= (x.most || 6) });
+          add.onclick = () => {   // the next preset not there yet, in the next color
+            const m = presets.find((k) => !list.some((w) => w.min === k && w.start === 'rth')) ?? 15;
+            list.push({ on: true, start: 'rth', min: m, color: (x.colors || [])[list.length % (x.colors || ['#26a69a']).length] || '#26a69a' });
+            save();
+            draw();
+          };
+          return add;
+        })());
+      };
+      draw();
     } else if (x.type === 'font') {   // NinjaTrader's SimpleFont: family, size, Bold, Italic
       c = el('span', { className: 'col' });
       const fam = el('select'), size = el('input', { type: 'number', min: 6, max: 48, step: 1, value: v.size, title: 'Size' });
@@ -190,6 +372,10 @@ function createIndicatorsDialog(env) {
     if (x.type === 'color') return a.colorFormat === 'argb' ? `${argbHex(v)}, ${argbOpacity(v)}% opaque` : v === 'transparent' ? 'none' : x.alpha ? `${v.slice(0, 7)}, ${hexOpacity(v)}% opaque` : v;
     if (x.type === 'stroke') return `${v.color} ${v.dash}${x.nowidth ? '' : ` ${v.width}`}${x.opacity ? `, ${v.opacity ?? 100}% opaque` : ''}`;
     if (x.type === 'font') return `${v.family} ${v.size}${v.bold ? ' bold' : ''}${v.italic ? ' italic' : ''}`;
+    if (x.type === 'plot') return `${v.show === false ? 'hidden, ' : ''}${x.nocolor ? '' : `${v.color}${v.color2 ? ` and ${v.color2}` : ''}, `}${v.opacity}% opaque${x.kind === 'hist' || x.kind === 'candle' || x.noline ? '' : `, ${x.kind === 'dots' ? 'size' : 'width'} ${v.width}${x.kind === 'dots' ? '' : `, ${v.dash}`}`}${x.text ? `, "${v.text ?? ''}"` : ''}`;
+    if (x.type === 'orwins') return v.length ? v.map((w) => `${w.name ? `${w.name} ` : ''}${w.to ? '' : `${w.min} min `}${{ rth: 'RTH', globex: 'Globex', london: 'London' }[w.start] || w.start}${w.to ? ` ${(x.ends || []).find(([k]) => k === w.to)?.[1].toLowerCase().replace('rth', 'RTH').replace('london', 'London') || ''}` : ''}`).join(', ') : 'none';
+    if (x.type === 'fill') return `${v.show ? 'shown' : 'hidden'}, ${v.color}, ${v.opacity}% opaque`;
+    if (x.type === 'levels') return v.length ? v.map((lv) => lv.value).join(', ') : 'none';
     if (x.type === 'bool') return v ? 'on' : 'off';
     return String(v).length > 40 ? `${String(v).slice(0, 40)}…` : String(v) || 'empty';
   }
@@ -219,6 +405,7 @@ function createIndicatorsDialog(env) {
   function renderBody() {
     const a = ad(), schema = a.schema() || [], groups = new Map();
     $q('.ind-all').hidden = !a.applyAll;   // another of an indicator on one chart (PVP 2): its settings are this chart's
+    $q('.ind-reset').textContent = `Reset to ${a.std ? 'defaults' : 'NinjaTrader defaults'}`;
     if (D.sym !== null && D.sym !== env.symbol()) {   // the chart's symbol changed: edits of the last one's settings that
       // every chart of a symbol shares are not this one's (it shows its own), as a symbol's own settings
       for (const [k, d] of Object.entries(D.drafts)) {
@@ -244,13 +431,15 @@ function createIndicatorsDialog(env) {
         if (isSym(a, x.name) || a.symbolShared?.has(x.name)) lab.append(el('em', { className: 'sym', textContent: ` (${a.symbolLabel?.() ?? env.symbol()})` }));
         const ctl = control(a, x, row);
         lab.htmlFor = ctl.id || '';
-        const undo = el('button', { type: 'button', className: 'undo', textContent: '↺', title: `Back to NinjaTrader's default (${defaultText(a, x)})` });
+        const undo = el('button', { type: 'button', className: 'undo', textContent: '↺', title: `Back to ${a.std ? 'the default' : "NinjaTrader's default"} (${defaultText(a, x)})` });
         undo.setAttribute('aria-label', `Reset ${x.label}`);
         undo.onclick = () => {
+          const was = value(a, x);
           if (isSym(a, x.name)) symDraft(a.key)[x.name] = a.symbolDefault?.(x.name) ?? a.defaults()[x.name];
           else setValue(a, x, ntDef(a, x.name));
           row.children[1].replaceWith(control(a, x, row));
           row.classList.remove('changed', 'bad');
+          others(a, x, value(a, x), was);
           info();
         };
         row.classList.toggle('changed', changed(a, x));
@@ -266,7 +455,7 @@ function createIndicatorsDialog(env) {
   }
   function info() {
     const a = ad(), n = nChanged(a);
-    $q('.ind-info').textContent = n ? `${n} changed from NinjaTrader's defaults` : "All at NinjaTrader's defaults";
+    $q('.ind-info').textContent = n ? `${n} changed from ${defName(a)}` : `All at ${defName(a)}`;
     body.querySelectorAll('details').forEach((d) => {
       const k = d.querySelectorAll('.set.changed').length, sum = d.querySelector('summary');
       sum.querySelector('.chg')?.remove();
@@ -288,15 +477,16 @@ function createIndicatorsDialog(env) {
   // Presets, NinjaTrader's "Save as template": this indicator's settings under a name, on every device. Loading one
   // fills the dialog; Apply or OK uses it. Only the chart's own: the settings charts share (the alert switches, every
   // chart of the symbol's; the levels file, every chart's) are not saved in one and stay as they are when one loads.
-  // (Chart and indicator templates are the chart's, in its own menus.)
+  // (Chart and indicator templates are the chart's, in its own menus.) A standard indicator's adapter can give some of its
+  // own first (builtins(): [{name, settings}], TradingView's Keltner), loaded over what the dialog shows.
   // presets by the kind ('pvp' for PVP 2 too): every one of a study shares them
   const presetKind = () => `ind:${ad()?.presetKey || D.key}`;
   const presetPart = (a, d, shared = false) => Object.fromEntries(Object.entries(d || {}).filter(([k]) => !!a.sharedNames?.has(k) === shared));
   function renderTpl() {
     const sel = $q('.ind-tpl'), T = env.templates?.();
     if (!sel || !T || !D.key) return;
-    const kind = presetKind(), names = T.names(kind);
-    sel.replaceChildren(new Option('Presets ▾', ''), ...names.map((n) => new Option(`Load: ${n}`, `a:${n}`)),
+    const kind = presetKind(), names = T.names(kind), own = ad()?.builtins?.() || [];
+    sel.replaceChildren(new Option('Presets ▾', ''), ...own.map((b, i) => new Option(`Load: ${b.name}`, `b:${i}`)), ...names.map((n) => new Option(`Load: ${n}`, `a:${n}`)),
       new Option('Save as preset…', 's'), ...names.map((n) => new Option(`Delete: ${n}`, `d:${n}`)));
     sel.value = '';
   }
@@ -310,6 +500,13 @@ function createIndicatorsDialog(env) {
         if (!name) return;
         await T.save(kind, name, { settings: presetPart(ad(), draft()) });
         env.toast(`Preset "${name}" saved on every device`);
+      } else if (v.startsWith('b:')) {
+        const b = ad().builtins?.()[Number(v.slice(2))];
+        if (!b) return;
+        D.drafts[D.key] = { ...draft(), ...b.settings };
+        renderList();
+        renderBody();
+        env.toast(`${b.name}: Apply or OK uses them`);
       } else if (v.startsWith('a:')) {
         // not a symbol's own (a Level Lines 2 preset holds that one's range and levels, the first one's are the symbol's)
         const got = Object.entries(presetPart(ad(), T.data(kind, v.slice(2))?.settings)).filter(([k]) => !isSym(ad(), k));
@@ -385,7 +582,7 @@ function createIndicatorsDialog(env) {
     const a = ad();
     if (!a.applyAll || !env.allCharts) return;
     const ok = await env.ask({ title: `${a.title} on every chart?`, input: false, ok: 'Apply to all charts',
-      message: `Every tab of every chart, layout and workspace shows these settings; what each had of its own for this indicator goes.${a.allNote?.() || ''}` });
+      message: a.allMessage?.() ?? `Every tab of every chart, layout and workspace shows these settings; what each had of its own for this indicator goes.${a.allNote?.() || ''}` });
     if (ok === null) return;
     const btns = dlg.querySelectorAll('.ind-apply, .ind-ok, .ind-all');
     btns.forEach((b) => { b.disabled = true; });

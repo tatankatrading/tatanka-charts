@@ -10,8 +10,9 @@ import time
 from collections import deque
 from datetime import datetime, timedelta
 
-from .amt import (DMIN, Bar, DailyHistory, Engine, Frame, LevelAlertTracker, LineItem, Settings, in_session,
+from .amt import (DMIN, NAN, Bar, DailyHistory, Engine, Frame, LevelAlertTracker, LineItem, Settings, in_session,
                   levels_from_prices, trading_date, valid, week)
+from .amt_daily import DailyBars, own_days
 from .models import Bar as MinuteBar
 from . import sessions
 from .sessions import CT, SessionClock
@@ -192,6 +193,26 @@ class AmtRunner:
         self.tick_days: TickDays | None = None
         self.tick_kept: list = []     # the sessions of the runner this one replaces (TickDays' kept)
         self.commit_visuals = False   # tests: draw every committed frame too
+        # Tatanka Charts addition (not in NinjaTrader v1.2.4): the yearly open of each year the history may start in,
+        # as the hub found it stored (AmtHub.year_opens): year -> (its first session's open, ms; price), and why for a
+        # year it found none (the status says so while the line is missing)
+        self.year_opens: dict[int, tuple[int, float]] = {}
+        self.year_notes: dict[int, str] = {}
+        self.year_seen: tuple | None = None   # (bar start, its trade year, whether the engine had that year's open)
+        # Tatanka Charts addition (not in NinjaTrader v1.2.4): Fill From Daily Bars When Minutes Are Short (amt_daily.py).
+        # The daily bars a 1D chart shows before the stored minutes as the hub found them (AmtHub._daily_bars: a
+        # DailyBars, None: not yet, or not found: daily_note says why), the Daily ATR seeded with them when the minutes
+        # hold too few days (seeded), and what the frame's bar took from them (daily_seen, for the status)
+        self.dbars: DailyBars | None = None
+        self.daily_note = ""
+        self.daily_token = ""          # which daily bars it loaded with (AmtHub: newer ones load it again)
+        self.seeded: DailyHistory | None = None
+        self.seed_wanted = False       # the minutes held fewer days than the Daily ATR Period when it loaded
+        self.daily_seen: tuple | None = None   # (bar start, its pwFill, its pmFill, ATR from the seed, ATR from minutes,
+                                               # its trade date)
+        self._daily_ranges: dict = {}
+        self._daily_td = DMIN             # the trade date of the bar being processed (no daily bar from it on is done)
+        self.first_t: int | None = None   # the first 1-minute bar fed (ms)
 
     # --- inputs ----------------------------------------------------------------------------------------
     def set_levels(self, pivot: float | None, others: list[float], date: datetime | None, ref_price: float | None):
@@ -234,6 +255,8 @@ class AmtRunner:
     def add_minute(self, m: MinuteBar):
         self.chart.add(m)
         self.macro.add(m)
+        if self.first_t is None or m.t < self.first_t:
+            self.first_t = m.t
         td = self.trade_date(ct(m.t))
         d = self.days.get(td)
         if d is None:
@@ -316,6 +339,8 @@ class AmtRunner:
             if k > self.daily_through:
                 h, l, c = self.days[k]
                 self.daily.Add(k, h, l, c)
+                if self.seeded is not None:   # a Tatanka Charts addition: the minutes' days after the daily bars' seed
+                    self.seeded.Add(k, h, l, c)
                 self.daily_through = k
                 if self.record is not None:
                     self.record.append(("D", k, h, l, c))
@@ -340,10 +365,18 @@ class AmtRunner:
         subs = [_sub(m) for m in mins]
         if self.loaded_at is not None and b.Start >= ct(self.loaded_at):   # a live bar: the session it follows is asked for
             self._tick_days().closed(b.Start)
-        self._feed_daily(self.trade_date(b.Start))
+        td = self.trade_date(b.Start)
+        self._feed_daily(td)
         if self.record is not None:   # the last field: run on a clone (a preview), not whether it was drawn
             self.record.append(("B", b, subs, engine is not self.engine))
-        f = engine.Process(b, subs, self.daily.Before(self.trade_date(b.Start)), visuals)
+        daily = self.daily.Before(td)
+        # a Tatanka Charts addition: the Daily ATR seeded with daily bars, while the minutes' days haven't one of their own
+        seeded = self.seeded.Before(td) if self.seeded is not None and (daily is None or not valid(daily.Atr)) else None
+        self._daily_td = td   # Engine.DailyHL's days end before it
+        f = engine.Process(b, subs, daily, visuals, seeded=seeded)
+        self.year_seen = (b.Start, engine.year.year, valid(engine.yearOpen))   # the status's (a Tatanka Charts addition)
+        self.daily_seen = (b.Start, engine.pwFill, engine.pmFill, seeded is not None and valid(f.DailyAtr),
+                           daily is not None and valid(daily.Atr), td)
         if not subs:
             f.Warning += " One-minute data unavailable; using chart-bar profile fallback."
         return f
@@ -355,12 +388,132 @@ class AmtRunner:
             self.engine.Calendar, self.engine.RthSession, self.engine.TpoShift = self.calendar, self.rth_session, self.tpo_shift
             self.engine.TradeValue = self.trade_value
             self.engine.MinuteTrades = self._minute_rows if self.profile_ticks else None
+            self.engine.YearOpenOf = self._year_open   # Tatanka Charts addition: the yearly open stored
+            if self.S.daily_fill:   # Tatanka Charts addition: Fill From Daily Bars When Minutes Are Short
+                self.engine.DailyHL = self._daily_hl
+                self._seed()
             if self.record is not None:
                 self.record.append(("E", self.symbol, self.tick, first[-1].c, self.minutes))
             if self.levels:
                 self.engine.ReplaceLevels(self.levels)
                 if self.record is not None:
                     self.record.append(("L", [(x.Name, x.Price, x.Kind) for x in self.levels]))
+
+    def found_year_open(self, year: int, got, why: str):
+        """A Tatanka Charts addition: the yearly open the hub looked up after this runner loaded ((open ms, price) or None,
+        and why none), taken by the engine if it is in that year without one (Engine.LateYearOpen)."""
+        if got is None:
+            self.year_notes[year] = why
+            return
+        self.year_opens[year] = got
+        self.year_notes.pop(year, None)
+        if self.engine is not None:
+            self.engine.LateYearOpen(year, ct(got[0]), got[1])
+
+    def _year_open(self, year: int):
+        """Engine.YearOpenOf (a Tatanka Charts addition): the year's open the hub found, (start, price), or None."""
+        got = self.year_opens.get(year)
+        return (ct(got[0]), got[1]) if got else None
+
+    # --- Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: Fill From Daily Bars When Minutes Are Short --------
+    def set_daily(self, data: dict | None, note: str = ""):
+        """The daily bars a 1D chart shows before the stored minutes, as AmtHub._daily_bars found them (None: none yet,
+        and `note` why), given before the runner loads (the hub loads it again when they change)."""
+        self.dbars = DailyBars(data) if data else None
+        self.daily_note = note
+        self.daily_token = (data or {}).get("token", "")
+        self._daily_ranges.clear()
+
+    def _daily_cut(self) -> datetime:
+        """The trade date the runner loaded at (a replay's clock, else the last minute fed): days from it on are not done."""
+        at = self.loaded_at if self.loaded_at is not None else (self.chart.bars[self.chart.keys[-1]][-1].t if self.chart.keys else 0)
+        return self.trade_date(ct(at))
+
+    def _seed(self):
+        """At the engine's start: with fewer days of minutes than the Daily ATR Period before the trade date it loaded at,
+        the Daily ATR is seeded with the daily bars before the minutes' first day (never one of the minutes' own days)."""
+        cut = self._daily_cut()
+        self.seed_wanted = sum(1 for k in self.day_keys if k < cut) < self.S.daily_atr_length
+        if not self.seed_wanted or self.dbars is None or not self.day_keys:
+            return
+        rows = self.dbars.seeds(self.day_keys[0].date())
+        if rows:
+            self.seeded = DailyHistory(self.S.daily_atr_length)
+            for d, h, l, c in rows:
+                self.seeded.Add(datetime(d.year, d.month, d.day), h, l, c)
+
+    def _daily_range(self, kind: str, start: datetime, upto: datetime) -> tuple[float, float, str]:
+        """The week's or month's high and low from the daily bars (DailyBars.period), standing on trade date `upto` (no
+        day from it on is done: a replay's clock's own day, or today), or NaN and why not."""
+        key = (kind, start, upto)
+        got = self._daily_ranges.get(key)
+        if got is None:
+            if self.dbars is None:
+                return NAN, NAN, self.daily_note or "looking up the daily bars"
+            got = self._daily_ranges[key] = self.dbars.period(kind, start.date(), own_days(self.days), self.symbol,
+                                                              self.calendar, self.tick, upto.date())
+        return got
+
+    def _daily_hl(self, kind: str, start: datetime) -> tuple[float, float]:
+        """Engine.DailyHL, on the trade date of the bar being processed (asked at the week's or month's roll, then again
+        at each new trade date while it gives none)."""
+        h, l, _why = self._daily_range(kind, start, self._daily_td)
+        return h, l
+
+    def _daily_on(self, kind: str, start: datetime) -> tuple[float, float, str]:
+        """What the engine has for the week or month starting `start` on the frame's trade date: its value is the one it
+        was given at the roll or at a new trade date since (once a line, it stays one: the day Yahoo is checked on, the
+        first whole stored day before the trade date, stays the same as the trade dates go on)."""
+        return self._daily_range(kind, start, self.daily_seen[5])
+
+    def daily_changes(self, data: dict) -> bool:
+        """Whether daily bars `data` (newer than its own) change what the frame's bar draws from them: a prior week's or
+        month's high or low, or the Daily ATR's seed (the hub loads it again with them then; else it takes them as it
+        runs, which changes its status only)."""
+        seen, S = self.daily_seen, self.S
+        if seen is None:
+            return False
+        new, own = DailyBars(data), own_days(self.days)
+        for start, kind, shown in ((seen[1], "week", S.pw_enable and (S.pw_showH or S.pw_showL)),
+                                   (seen[2], "month", S.macro_show_hl)):
+            if shown and start != DMIN:
+                a = self._daily_on(kind, start)[:2]
+                b = new.period(kind, start.date(), own, self.symbol, self.calendar, self.tick, seen[5].date())[:2]
+                if [x if valid(x) else None for x in a] != [x if valid(x) else None for x in b]:
+                    return True
+        if self.seed_wanted and self.day_keys:
+            first = self.day_keys[0].date()
+            return (self.dbars.seeds(first) if self.dbars is not None else []) != new.seeds(first)
+        return False
+
+    def daily_wants(self) -> bool:
+        """Whether the frame's bar wanted daily bars for a line drawn or the Daily ATR (the hub looks them up then)."""
+        seen, S = self.daily_seen, self.S
+        if not S.daily_fill or seen is None:
+            return False
+        return ((seen[1] != DMIN and S.pw_enable and (S.pw_showH or S.pw_showL)) or (seen[2] != DMIN and S.macro_show_hl)
+                or (self.seed_wanted and not seen[4]))
+
+    def _daily_status(self, f: Frame) -> list[str]:
+        """The status's words on what the frame's bar took from daily bars, and why a line or the ATR is missing."""
+        seen, S, out = self.daily_seen, self.S, []
+        if not S.daily_fill or seen is None or seen[0] != f.Bar.Start:
+            return out
+        first = ct(self.first_t) if self.first_t is not None else None
+        since = f"stored minutes start {first:%b} {first.day} {first:%H:%M} CT" if first else "no stored minutes"
+        for start, shown, name, kind in ((seen[1], S.pw_enable and (S.pw_showH or S.pw_showL), "Prior week high/low", "week"),
+                                         (seen[2], S.macro_show_hl, "Prior month high/low", "month")):
+            if shown and start != DMIN:
+                _h, _l, why = self._daily_on(kind, start)
+                out.append(f"{name} from daily bars: {since}." if not why else f"{name}: {why}.")
+        if seen[3]:
+            out.append(f"Daily ATR from daily bars: {since}.")
+        elif self.seed_wanted and not seen[4]:
+            why = (self.daily_note or "looking up the daily bars") if self.dbars is None else \
+                f"no daily bars before the stored minutes ({self.dbars.note})" if self.dbars.note else \
+                f"too few days of minutes and daily bars ({since})"
+            out.append(f"Daily ATR: {why}.")
+        return out
 
     def _tick_days(self) -> TickDays:
         if self.tick_days is None:
@@ -495,6 +648,11 @@ class AmtRunner:
         if self.levels_error:
             w.append(self.levels_error)
         w.append(f.Warning.strip())
+        seen = self.year_seen   # a Tatanka Charts addition: why the yearly open is missing from the frame's bar
+        if self.S.yr_showOpen and seen is not None and seen[0] == f.Bar.Start and not seen[2]:
+            why = self.year_notes.get(seen[1]) or "no stored bar from the year's first session"
+            w.append(f"Yearly open: {why}.")
+        w += self._daily_status(f)   # a Tatanka Charts addition: what came from daily bars, and why a line is missing
         return " ".join(x for x in w if x)
 
     @staticmethod

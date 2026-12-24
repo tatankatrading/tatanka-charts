@@ -96,6 +96,15 @@
     "default": 15
    },
    {
+    "name": "ShiftAtRoll",
+    "group": "History",
+    "order": 3,
+    "label": "Shift At Roll",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). After a contract roll the sessions charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the days before the roll line up with the new contract's prices. The row height's daily ATR stays the stored bars'. Off: each day at the prices it traded.",
+    "default": true
+   },
+   {
     "name": "BoxTransparency",
     "group": "Visuals",
     "order": 1,
@@ -138,6 +147,24 @@
     "default": "#ffff00"
    },
    {
+    "name": "PocAxisLabel",
+    "group": "Visuals",
+    "order": 5,
+    "label": "POC label on price axis",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). The POC's price in a tag on the price axis, in the POC Color: the developing profile's (Show Developing) and the POC extended to the latest bar (Extend POC), each its own tag. A POC that ends with its session gets none. It changes the drawing only.",
+    "default": true
+   },
+   {
+    "name": "VaAxisLabel",
+    "group": "Visuals",
+    "order": 5,
+    "label": "VAH/VAL labels on price axis",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). The VAH's and VAL's prices in tags on the price axis, in the Value Area Color: the developing profile's (Show Developing) and those extended to the latest bar (Extend VAH/VAL), each its own tag. Needs Show Value Area (VAH/VAL); a VAH or VAL that ends with its session gets none. It changes the drawing only.",
+    "default": true
+   },
+   {
     "name": "PolyColor",
     "group": "Visuals",
     "order": 6,
@@ -152,6 +179,41 @@
     "label": "X Offset (Bars)",
     "type": "int",
     "default": 0
+   },
+   {
+    "name": "WidthMode",
+    "group": "Visuals",
+    "order": 7,
+    "label": "Width Mode",
+    "choices": [
+     "Bars",
+     "Percent"
+    ],
+    "type": "choice",
+    "description": "How wide each letter column is drawn. Bars: Letter Width (Bars) sets it. Percent: Profile Width (% of Session) sets it, so profiles look the same width on every timeframe. This app's own setting (the NinjaTrader TPO Profile has none); it changes the drawing only.",
+    "default": "Bars"
+   },
+   {
+    "name": "LetterWidthBars",
+    "group": "Visuals",
+    "order": 7,
+    "label": "Letter Width (Bars)",
+    "type": "float",
+    "description": "Used when Width Mode is Bars: each letter column is this many chart bars wide. 1 is one bar, as NinjaTrader draws it; 0.5 is half a bar, 3 is three bars. X Offset stays in whole bars.",
+    "min": 0.1,
+    "max": 50,
+    "default": 1.0
+   },
+   {
+    "name": "ProfileWidthPercent",
+    "group": "Visuals",
+    "order": 7,
+    "label": "Profile Width (% of Session)",
+    "type": "int",
+    "description": "Used when Width Mode is Percent: each letter is this percent of its own block's time wide (Block Size), so at 100 a row holding every letter of the session spans the whole session, on any timeframe. With 30-minute blocks, 100 is 1 bar a letter on a 30-minute chart and 6 bars on a 5-minute chart; 50 is half that.",
+    "min": 10,
+    "max": 300,
+    "default": 100
    },
    {
     "name": "ShowLive",
@@ -183,6 +245,118 @@
     "order": 11,
     "label": "Extend POC Through Next RTH Session",
     "type": "bool",
+    "default": false
+   },
+   {
+    "name": "ExtendVa",
+    "group": "Visuals",
+    "order": 11,
+    "label": "Extend VAH/VAL Through Next RTH Session",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). Each completed session's VAH and VAL lines carried on through the next session, as Extend POC carries its POC: from the same start to the same end, in the Value Area Color, dashed and as wide as in their own session. The last completed session's run on to the latest bar. Needs Show Value Area (VAH/VAL). It changes the drawing only.",
+    "default": false
+   },
+   {
+    "name": "ShowStats",
+    "group": "Stats",
+    "order": 1,
+    "label": "Show Stats",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). Under each profile drawn with letters (Days with Letter Detail, and the developing one with Show Developing), at its bottom left in the Text Color and the letters' font: the session's total volume (\u03a3 Vol), buy minus sell volume (\u0394 Vol), its number of trades (\u03a3 NT), buy minus sell trades (\u0394 NT) and its high minus its low (\u0394 HL), each line its own setting below; the \u0394 lines in the chart's up and down colors by their sign. From the profile's own bars: the stored 1-minute bars and, for \u0394 NT, the stored trades' aggressor sides. A line reads n/a where that data isn't stored (1-minute bars imported or filled from NinjaTrader's history have no trade sides or counts, Interactive Brokers' history no sides), and \u2248 where minutes holding under 5% of the session's volume lack it (the rest scaled up to the whole volume). The developing profile's update as it trades. It changes the drawing only.",
+    "default": true
+   },
+   {
+    "name": "StatsVolume",
+    "group": "Stats",
+    "order": 2,
+    "label": "\u03a3 Vol (Total Volume)",
+    "type": "bool",
+    "description": "The session's total volume, in thousands (K) and millions (M): 438K.",
+    "default": true
+   },
+   {
+    "name": "StatsDeltaVolume",
+    "group": "Stats",
+    "order": 3,
+    "label": "\u0394 Vol (Buy Minus Sell Volume)",
+    "type": "bool",
+    "description": "The volume bought at the ask (buy aggressor) minus the volume sold at the bid, from the 1-minute bars' buy and sell volume: -3.7K.",
+    "default": true
+   },
+   {
+    "name": "StatsTrades",
+    "group": "Stats",
+    "order": 4,
+    "label": "\u03a3 NT (Number of Trades)",
+    "type": "bool",
+    "description": "The number of trades, from the 1-minute bars' trade counts: 410K.",
+    "default": true
+   },
+   {
+    "name": "StatsDeltaTrades",
+    "group": "Stats",
+    "order": 5,
+    "label": "\u0394 NT (Buy Minus Sell Trades)",
+    "type": "bool",
+    "description": "Buy-aggressor trades minus sell-aggressor trades, counted from the stored trades: -5.6K.",
+    "default": true
+   },
+   {
+    "name": "StatsRange",
+    "group": "Stats",
+    "order": 6,
+    "label": "\u0394 HL (High Minus Low)",
+    "type": "bool",
+    "description": "The session's high minus its low, in points, with the ticks in brackets: 592.25 (2369).",
+    "default": true
+   },
+   {
+    "name": "ShowHalfback",
+    "group": "Halfback (50% Line)",
+    "order": 1,
+    "label": "Show 50% Line",
+    "type": "bool",
+    "description": "This app's own setting (the NinjaTrader TPO Profile has none). A line at the session's 50% retrace (the halfback): halfway between its high and its low, from the profile's own bars, across the profile as far as its POC line, labelled HB 50% at its right end. On every profile, the older days' outlines too; the developing profile's moves with its high and low as it trades. It changes the drawing only.",
+    "default": true
+   },
+   {
+    "name": "HalfbackColor",
+    "group": "Halfback (50% Line)",
+    "order": 2,
+    "label": "50% Line Color",
+    "type": "color",
+    "default": "#ffa500"
+   },
+   {
+    "name": "HalfbackWidth",
+    "group": "Halfback (50% Line)",
+    "order": 3,
+    "label": "50% Line Width",
+    "type": "int",
+    "min": 1,
+    "max": 4,
+    "default": 1
+   },
+   {
+    "name": "HalfbackStyle",
+    "group": "Halfback (50% Line)",
+    "order": 4,
+    "label": "50% Line Style",
+    "choices": [
+     "Solid",
+     "Dashed",
+     "Dotted"
+    ],
+    "type": "choice",
+    "default": "Dashed"
+   },
+   {
+    "name": "ExtendHalfback",
+    "group": "Halfback (50% Line)",
+    "order": 5,
+    "label": "Extend 50% Line Through Next RTH Session",
+    "type": "bool",
+    "description": "Each completed session's 50% line carried on through the next session, as Extend POC carries its POC: to the same end. The last completed session's runs on to the latest bar, and each 50% line that reaches it (the developing profile's too) shows its price in a tag on the price axis, in the 50% Line Color, stacked with the other tags. Off: none. It changes the drawing only.",
     "default": false
    }
   ]
@@ -1072,6 +1246,15 @@
     "max": 100
    },
    {
+    "name": "ShiftAtRoll",
+    "group": "01. Session",
+    "order": 7,
+    "label": "Shift At Roll",
+    "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the sessions from before the roll line up with the new contract's prices. Off: every profile at the prices it traded.",
+    "type": "bool",
+    "default": true
+   },
+   {
     "name": "Alignment",
     "group": "02. Profile",
     "order": 0,
@@ -1363,6 +1546,15 @@
      "AtLeastTarget"
     ],
     "default": "TradingViewStyle"
+   },
+   {
+    "name": "ShiftAtRoll",
+    "group": "01. Anchor and calculation",
+    "order": 5,
+    "label": "Shift At Roll",
+    "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the profiles from before the roll line up with the new contract's prices. A profile whose anchor period began before the old contract was charted (a year's) is left as it traded. Off: every profile at the prices it traded.",
+    "type": "bool",
+    "default": true
    },
    {
     "name": "ShowProfile",
@@ -1666,6 +1858,15 @@
     "default": 20,
     "min": 1,
     "max": 100
+   },
+   {
+    "name": "ShiftAtRoll",
+    "group": "01. Period and calculation",
+    "order": 7,
+    "label": "Shift At Roll",
+    "description": "This app's own setting (the NinjaTrader indicator has none). After a contract roll the minutes charted on the old contract move up by the roll's spread (from TWS's closes, or typed in the chart's Roll shift dialog), so the profiles from before the roll line up with the new contract's prices. A profile whose period began before the old contract was charted (a year's) is left as it traded. Off: every profile at the prices it traded.",
+    "type": "bool",
+    "default": true
    },
    {
     "name": "ShowProfile",

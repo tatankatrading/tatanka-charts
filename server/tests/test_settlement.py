@@ -4,7 +4,7 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 from chartsrv import sessions, settlement
@@ -76,6 +76,42 @@ def test_holidays(tmp_path, monkeypatch):
     assert wins[1] == (nov(25, 14, 59, 30), nov(25, 15, 0))    # Thanksgiving's halt: none that day
     assert [w for w in m.settlements.windows("FDAX", nov(30, 10, 0))][0][1] == \
         int(datetime(2026, 11, 27, 17, 30, tzinfo=sessions.ZoneInfo("Europe/Berlin")).timestamp() * 1000)
+
+
+def test_a_past_days_settlement(tmp_path, monkeypatch):
+    """on_day: a trade date's settlement as known at a moment: the one kept, else from the stored
+    trades of that day's window, also of a day before a roll; None for a halt, a weekend, a window not over yet or
+    without trades. It writes nothing."""
+    sessions.set_calendar({"days": [{"date": "2026-10-22", "name": "Holiday", "halt": "12:00"},
+                                    {"date": "2026-10-23", "name": "Day after", "close": "12:15"}]})
+    m = market(tmp_path, monkeypatch)
+    m.store.write([Tick("ES", ms(19, 14, 59, 40), 7700.00, 10, 1), Tick("ES", ms(19, 14, 59, 50), 7701.00, 30, -1),
+                   Tick("ES", ms(20, 14, 59, 45), 7755.75, 4, 1), Tick("ES", ms(23, 12, 14, 45), 7790.50, 4, 1),
+                   Tick("MES", ms(20, 14, 59, 45), 7756.25, 4, 1)], [])
+    st, day = m.settlements, lambda d: date(2026, 10, d)   # noqa: E731
+    now = ms(26, 9, 0)
+    assert st.on_day("ES", day(19), now) == {"t": ms(19, 15, 0), "price": 7700.75, "src": "trades"}
+    assert st.on_day("ES", day(23), now) == {"t": ms(23, 12, 15), "price": 7790.50, "src": "trades"}   # an early close
+    assert st.on_day("ES", day(21), now) is None        # no trades of its window
+    assert st.on_day("ES", day(22), now) is None        # a halt: none that day
+    assert st.on_day("ES", day(24), now) is None and st.on_day("ES", day(25), now) is None   # a weekend
+    assert st.on_day("ES", day(20), ms(20, 14, 59, 55)) is None and st.on_day("ES", day(20), ms(20, 15, 0, 30)) is None
+    assert st.on_day("ES", day(20), ms(20, 15, 1))["price"] == 7755.75   # a minute after its window
+    # the micro settles to its E-mini on the same month, to its own trades between their rolls
+    m.contracts.update(ES="ES 12-26", MES="MES 12-26")
+    assert st.on_day("MES", day(20), now)["price"] == 7755.75
+    m.contracts["MES"] = "MES 03-27"
+    assert st.on_day("MES", day(20), now)["price"] == 7756.25
+    assert st.on_day("CL", day(20), now) is None        # no window known for it (here)
+    assert st.saved == {} and m.store.get_setting(settlement.SAVED, None) is None
+    # the one kept is the one the watchlist's change counts from (its exchange's own, from the feed), the one before it too
+    st.saved["ES"] = {"t": ms(20, 15, 0), "price": 7755.50, "src": "feed", "prev": {"t": ms(19, 15, 0), "price": 7700.25, "src": "feed"}}
+    assert st.on_day("ES", day(20), now) == {"t": ms(20, 15, 0), "price": 7755.50, "src": "feed"}
+    assert st.on_day("ES", day(19), now) == {"t": ms(19, 15, 0), "price": 7700.25, "src": "feed"}
+    assert st.on_day("ES", day(23), now)["src"] == "trades"
+    # after a roll the one kept of a window before it is the new contract's (the feed's): that day traded on the old one
+    m.store.set_setting(settlement.ROLLED, {"ES": ms(20, 17, 0)})
+    assert st.on_day("ES", day(20), now) == {"t": ms(20, 15, 0), "price": 7755.75, "src": "trades"}
 
 
 def test_a_quoted_futures_settlement_from_ninjatrader(tmp_path, monkeypatch):

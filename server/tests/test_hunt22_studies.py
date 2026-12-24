@@ -61,7 +61,8 @@ def test_apply_to_all_charts_keeps_the_input_series_picked_in_the_dialog_on_this
 HOST_JS = """
 const S = { st: { hema: true }, indCfg: [{ type: 'ema', len: 21 }, { type: 'boll', len: 14, dev: 2 }], inds: [] };
 const IND_DEFS = { ema: { lines: [['v', 'EMA']] }, boll: { lines: [['upper', 'Upper'], ['middle', 'Middle'], ['lower', 'Lower']] } };
-const indTitle = (c) => (c.type === 'ema' ? `EMA ${c.len}` : `Bollinger ${c.len} ${c.dev}`), VWAPS = [];
+const indTitle = (c) => (c.type === 'ema' ? `EMA ${c.len}` : `Bollinger ${c.len} ${c.dev}`), vwKeys = () => [];
+const indLinesOn = (c) => IND_DEFS[c.type].lines.map(([k, label], i) => [i, k, label]);   // (ta.js: every line, as these draw)
 const instKeys = (b) => [b, ...Object.keys(S.st).filter((k) => k.startsWith(`${b}_`))];
 /*APP*/
 console.log(JSON.stringify(ifInputChoices().slice(7)));

@@ -184,7 +184,10 @@ def test_an_instrument_a_plugin_supplies_put_back_has_its_stretch_filled_by_that
         lines.history = history
         set_instruments(c, file_rows(tmp_path))   # CL back
         assert nt is None or not [x for x in nt.writer.lines if x.startswith("GAP|CL|")], nt.writer.lines
-        assert wait_for(c, lambda: "CL" not in m.gapfill.windows)
+        # looked at on the server's loop, as /api/health is: gapfill.done() takes the window away first, then stores the
+        # trades, writes its record ("stored") and loads CL's alerts again, all in one step there. From this thread that
+        # step could be seen half done (the window gone, the record still the one asked), the more so on a loaded PC
+        assert wait_for(c, lambda: c.portal.call(lambda: "CL" not in m.gapfill.windows))
         assert [a[:2] for a in asked] == [("CL", last)] and now <= asked[0][2] <= int(time.time() * 1000)
         assert not filling(m, "CL") and m.gapfill.health()["CL"]["stored"] == 1
         c.portal.call(m.study_sources.watches["CL"].ready.wait)

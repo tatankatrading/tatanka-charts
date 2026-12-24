@@ -131,7 +131,7 @@ def test_amt_settings_and_alert_switches(client):
         r = client.put("/api/amt/settings", json=bad)
         assert r.status_code == 400 and msg in r.json()["detail"], (bad, r.json())
     d = client.get("/api/amt").json()
-    assert d["symbols"]["ES"]["LevelAlertMode"] == "Both" and len(d["schema"]) == 274   # with Use Instrument Hours (v1.2.4) and the two tick settings
+    assert d["symbols"]["ES"]["LevelAlertMode"] == "Both" and len(d["schema"]) == 282   # with Use Instrument Hours (v1.2.4), the two tick settings, the yearly open's seven and Fill From Daily Bars (Tatanka Charts additions)
     assert {x["name"] for x in d["schema"]} == set(d["defaults"]) - {"lvl_text"}
     assert next(x for x in d["schema"] if x["name"] == "row_scale")["choices"][0] == "Auto"
 

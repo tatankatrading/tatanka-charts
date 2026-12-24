@@ -16,6 +16,7 @@ from . import sessions
 from .bars import BarSpec, Series, make_series
 from .models import Tick
 from .store import bar_1m_start, connect, iter_bars_1m, iter_ticks_range
+from .studies import PeriodSeeds, seed_vwaps
 
 DAY_MS = 86_400_000
 MAX_COUNT = 5000              # bars one request can ask for
@@ -78,10 +79,9 @@ def _latest(db, symbol: str, end: int, minutes: bool, ticks: bool) -> int | None
 
 
 def _vwap_from(db_path, series: Series, symbol: str, since: int):
-    """As market._vwap_from_open: the session's minutes before `since` into the VWAPs only."""
-    if series.studies and since:
-        for b in iter_bars_1m(db_path, symbol, sessions.session_start(since), since):
-            series.vwap_only(b)
+    """As market._vwap_from_open: the session's minutes before `since` into the VWAPs only, and the weekly to yearly
+    VWAPs from their period's minutes before that session."""
+    seed_vwaps(db_path, series, symbol, since)
 
 
 def _minutes(db_path, db, symbol, spec, make, before, count, rth_only, group=None):
@@ -96,6 +96,7 @@ def _minutes(db_path, db, symbol, spec, make, before, count, rth_only, group=Non
                 if sessions.counts_toward(prev, group) < since:
                     break
                 since = prev
+            _vwap_from(db_path, s, symbol, since)   # (its weekly to yearly VWAPs)
         else:
             need = int(spec.size // 60 * count * 1.1) + 1   # margin for short session-edge bars
             if rth_only:
@@ -142,6 +143,7 @@ def _sessions(db_path, db, symbol, spec, make, before, count, max_rowid, have=0,
     fb = spec.kind in FALLBACK
     t0 = time.monotonic()
     chunks, total, approx, end = [], 0, False, before
+    seeds = PeriodSeeds(db, symbol)   # each session's weekly to yearly VWAPs, from the one after it's by that session only
     # the chart's own sessions (the one before the current one on) are built from their trades (market.build_history)
     recent = sessions.previous_session_start(sessions.session_start(built or int(time.time() * 1000)))
     for _ in range(MAX_SESSIONS):
@@ -150,7 +152,7 @@ def _sessions(db_path, db, symbol, spec, make, before, count, max_rowid, have=0,
             break
         start = sessions.session_start(latest)
         bars, apx = _session_kept(key, db_path, db, symbol, make, start, end, fb, max_rowid, start >= recent,
-                                  have if end == before else 0)
+                                  have if end == before else 0, seeds)
         if bars:
             chunks.append(bars)
             total += len(bars)
@@ -164,7 +166,7 @@ def _sessions(db_path, db, symbol, spec, make, before, count, max_rowid, have=0,
     return bars[-count:], more, approx, end
 
 
-def _session_kept(key, db_path, db, symbol, make, start, end, fb, max_rowid, recent, have):
+def _session_kept(key, db_path, db, symbol, make, start, end, fb, max_rowid, recent, have, seeds=None):
     """_session, from the last one built when it is the same session built to `end` or later (the pages of one long
     session scrolled back through: not each one built again from its open). Its bars before `end` are the same: `end`
     is the first bar of the page after, a bar's open in that build; and of those opening on `end`'s millisecond the
@@ -176,7 +178,7 @@ def _session_kept(key, db_path, db, symbol, make, start, end, fb, max_rowid, rec
         last["at"] = time.monotonic()
         tied = [b for b in last["bars"] if b.t == end]
         return [b for b in last["bars"] if b.t < end] + (tied[:max(0, len(tied) - have)] if have else []), last["approx"]
-    out, approx, full = _session(db_path, db, symbol, make, start, end, fb, max_rowid, recent, have, whole=True)
+    out, approx, full = _session(db_path, db, symbol, make, start, end, fb, max_rowid, recent, have, whole=True, seeds=seeds)
     if k is not None:
         _keep({"key": k, "end": end, "bars": full, "approx": approx, "at": time.monotonic(), "rowid": max_rowid})
     return out, approx
@@ -221,7 +223,7 @@ def _stored_since(db, symbol, start, end, rowid, max_rowid) -> bool:
                       (rowid, max_rowid, symbol, start, end)).fetchone() is not None
 
 
-def _session(db_path, db, symbol, make, start, end, fb, max_rowid, recent=False, have=0, whole=False):
+def _session(db_path, db, symbol, make, start, end, fb, max_rowid, recent=False, have=0, whole=False, seeds=None):
     """The bars of the session opening at `start` before `end` (its next one's open, or the chart's first bar), from
     its trades, or for volume, range and Renko bars missing some of them, from its minutes: an older session's as a
     whole, whatever part of it is asked for; one of the chart's own (recent), from its trades where it has them.
@@ -229,6 +231,7 @@ def _session(db_path, db, symbol, make, start, end, fb, max_rowid, recent=False,
     s = make(1_000_000)
     s.bulk = True
     approx = False
+    (seeds or PeriodSeeds(db, symbol)).seed(s, start)   # its weekly to yearly VWAPs from their period's open
     if recent:
         # one of the chart's own sessions (built from its trades): its trades as they are, and each minute with none
         # stored (before them, an outage filled in as 1-minute bars) from its minute; not the chart's first trade's

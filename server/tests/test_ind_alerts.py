@@ -77,10 +77,13 @@ def test_params_are_checked():
     assert ok["a"] == {"ind": "macd", "fast": 12, "slow": 26, "smooth": 9}
     assert ia.describe(ok) == "MACD(12,26,9) crossing MACD(12,26,9) Signal on 15m bar close"   # as the new series name it
     for bad in [({"ind": "ema", "len": 0}, {"ind": "price"}, "5m"), ({"value": 3}, {"ind": "price"}, "5m"),
-                ({"ind": "ema", "len": 9}, {"ind": "price"}, "2000t"), ({"ind": "ema", "len": 9}, {"ind": "price"}, "1W"),
+                ({"ind": "ema", "len": 9}, {"ind": "price"}, "2000t"), ({"ind": "ema", "len": 9}, {"ind": "price"}, "2W"),
+                ({"ind": "ema", "len": 9}, {"ind": "price"}, "3M"),
                 ({"ind": "macd", "fast": 30, "slow": 26}, {"value": 0}, "5m"), ({"ind": "foo"}, {"value": 0}, "5m")]:
         with pytest.raises(ValueError):
             ia.clean_params(*bad, "close", "cross")
+    for spec in ("1W", "1M"):   # weekly and monthly bars: a copy's higher timeframe, watched as it is
+        assert ia.describe(ia.clean_params({"ind": "rsi", "len": 14}, {"value": 50}, spec, "close", "cross")) == f"RSI(14,3) crossing 50 on {spec} bar close"
 
 
 def test_api_creates_indicator_alerts(tmp_path, monkeypatch):
@@ -143,6 +146,29 @@ def test_rth_and_value_formatting():
     assert "rth" not in ia.clean_params({"ind": "ema", "len": 9}, {"value": 1}, "5m", "close", "cross")
     with pytest.raises(ValueError):
         ia.clean_params({"ind": "macd", "fast": 12, "slow": 501}, {"value": 0}, "5m", "close", "cross")
+
+
+def test_a_series_keeps_its_source_and_moving_average_types():
+    """A source, moving average types and their numbers, as the chart's copy has them: kept where they are not the
+    indicator's own (one at the indicator's own: as saved before), in the name; anything else refused, and a line the
+    settings don't draw (RSI's bands without SMA + Bollinger Bands) too."""
+    tv = ia.clean_line({"ind": "kelt", "line": "upper", "len": 20, "mult": 2, "src": "close", "ma": {"basis": "ema", "bands": "atr"}, "atrLen": 10}, False)
+    assert tv == {"ind": "kelt", "line": "upper", "len": 20, "mult": 2.0, "src": "close", "ma": {"basis": "ema", "bands": "atr"}}
+    assert ia.line_name(tv) == "Keltner(20,2,close,EMA,ATR) Upper"
+    assert ia.clean_line({"ind": "kelt", "line": "upper", "src": "hlc3", "ma": {"basis": "sma", "bands": "nt"}, "atrLen": 10}, False) == \
+        {"ind": "kelt", "line": "upper", "len": 10, "mult": 1.5}
+    bb = ia.clean_line({"ind": "rsi", "line": "bbu", "len": 14, "smooth": 14, "ma": {"smooth": "bb"}, "bbDev": 2.5}, False)
+    assert ia.line_name(bb) == "RSI(14,14,SMA+BB,2.5) Upper band" and bb["bbDev"] == 2.5
+    assert ia.line_name(ia.clean_line({"ind": "ema", "line": "v", "len": 21, "src": "hl2"}, False)) == "EMA(21,hl2)"
+    assert ia.line_name(ia.clean_line({"ind": "cci", "line": "v", "ma": {"smooth": "sma"}, "maLen": 5}, False)) == "CCI(14,SMA,5)"
+    for bad in [{"ind": "donch", "line": "upper", "src": "close"}, {"ind": "ema", "line": "v", "src": "typical"},
+                {"ind": "boll", "line": "upper", "ma": {"bands": "atr"}}, {"ind": "boll", "line": "upper", "ma": {"basis": "hma"}},
+                {"ind": "boll", "line": "upper", "ma": "ema"}, {"ind": "kelt", "line": "upper", "atrLen": 0},
+                {"ind": "rsi", "line": "bbu"}, {"ind": "rsi", "line": "avg", "ma": {"smooth": "none"}}, {"ind": "cci", "line": "avg"}]:
+        with pytest.raises(ValueError):
+            ia.clean_line(bad, False)
+    with pytest.raises(ValueError, match="RSI has no Upper band line"):
+        ia.clean_line({"ind": "rsi", "line": "bbu"}, False)
 
 
 def test_any_indicator_line_alerts(tmp_path, monkeypatch):

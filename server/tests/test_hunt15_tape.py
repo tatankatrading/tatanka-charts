@@ -13,7 +13,7 @@ from chartsrv import replay, sessions
 from chartsrv.bars import parse_spec
 from chartsrv.models import Tick
 from chartsrv.store import Store
-from test_hunt14_studies import BIG, ES, built, minutes, ms, studies_part
+from test_hunt14_studies import AVWAP_PARTS, BIG, ES, built, minutes, ms, studies_part
 from test_hunt_web_chart import WEB, app_client, app_part, ct_ms, needs_node, run_app  # noqa: F401  (app_client: the fixture)
 from test_review_fixes import build_market
 
@@ -60,6 +60,7 @@ const chartImage = () => ({ toDataURL: () => 'data:image/png;base64,' });
 const ax = { md: { format: () => 'Nov 2, 10:00' } }, zs = () => 'CT', toast = () => {}, fail = (e) => { throw e; };
 const api = async (method, path, body) => { posted.push(body.caption); return {}; };
 const settle = async () => { for (let k = 0; k < 10; k++) await new Promise((r) => setImmediate(r)); };
+const chartIbkr = () => false, shareOff = '', S = { symbol: 'ES', spec: '5m' }, cmpLines = [];   // a chart of no Interactive Brokers data
 const answer = async (v) => { $('#ask-in').value = v; $('#ask-form').onsubmit({ preventDefault() {} }); await settle(); };
 /*APP*/
 (async () => {
@@ -297,10 +298,6 @@ AVWAP_JS = """
 const ct = (s) => Date.parse(s + '-05:00'), H = 3600e3;
 const sessionDay = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' })
   .format(ms + 7 * H);   // ta.js's, on CME's clock: the 17:00 open is the next date's
-const store = {}, local = { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v; } };
-let drawn = null;
-const avwap = { setData: (d) => { drawn = d; }, applyOptions() {} }, timeOf = (b) => b.t;
-const ax = { full: { format: () => '' } }, zs = () => '', $ = () => ({});
 const S = { symbol: 'ES', kind: 'time', rth: true, holidays: {}, instruments: { ES: { rth: ['08:30', '15:00'], calendar: 'equity' } } };
 const inst = () => S.instruments[S.symbol], TZ_EXCHANGE = 'America/Chicago';
 /*APP*/
@@ -309,9 +306,8 @@ const bar = (s) => ({ t: ct(s), o: 6800, h: 6810, l: 6790, c: 6800, v: 1000 });
 const show = (t) => new Date(t - 5 * H).toISOString().slice(5, 16);
 const from = (spec, times, a, rth = true) => {
   Object.assign(S, { spec, rth, bars: times.map(bar) });
-  store['anchor:ES'] = String(ct(a));
-  drawAvwap();
-  return drawn.length ? show(drawn[0].time) : null;
+  const i = anchoredStart(S.bars, ct(a), avwapPeriod());   // the app's own call: where its bars end
+  return i < 0 ? null : show(S.bars[i].t);
 };
 const d1 = ['2026-10-26T08:30:00', '2026-10-27T08:30:00', '2026-10-28T08:30:00'];
 const h1 = [8, 9, 10, 11, 12, 13, 14].map((h) => `2026-10-27T${String(h).padStart(2, '0')}:30:00`).concat(['2026-10-28T08:30:00']);
@@ -333,9 +329,8 @@ def test_anchored_vwap_on_an_rth_chart_starts_at_the_next_bar_for_an_anchor_afte
     """An RTH day bar stamped 08:30 ends at 15:00, not 24 hours on; an RTH 1h chart's 14:30 bar and 4h chart's 12:30 bar
     at 15:00 too: an anchor from the close to the next open (the night, the 17:00 open) starts at the next day's bar.
     One inside a bar's hours still starts at that bar; an ETH chart's day bar holds its whole session as before."""
-    js = AVWAP_JS.replace("/*STUDIES*/", "\n".join(studies_part(n) for n in ("barIndexFrom", "barIndexTo", "anchoredVwap")))
-    out = run_app(["isTime", "specSeconds", "daysSpec", "inputClock", "dayCloseCt", "dayHalts", "barCloseMs",
-                   "anchorKey", "anchorMs", "drawAvwap"], js)
+    js = AVWAP_JS.replace("/*STUDIES*/", "\n".join(studies_part(n) for n in AVWAP_PARTS))
+    out = run_app(["isTime", "specSeconds", "daysSpec", "inputClock", "dayCloseCt", "dayHalts", "barCloseMs", "avwapPeriod"], js)
     assert out == {
         "d1Night": "10-28T08:30", "d1Open": "10-28T08:30", "d1Day": "10-28T08:30", "d1Close": "10-27T08:30",
         "h1After": "10-28T08:30", "h1In": "10-27T14:30", "h1Night": "10-28T08:30",

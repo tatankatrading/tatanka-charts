@@ -10,17 +10,37 @@ connection, then asks up to its own now (GAP|...|live). Minutes wholly inside ge
 minute where stored data ended is merged; the history's trades of the minute where live data starts go into that
 minute's bar (the live feed's, or the stored one if it has moved on), whose trades are counted again for it.
 
-NinjaTrader started mid-session raises a one-time catch-up of recent trades as live ones, its last trade (or the newest)
-first: the add-on asks the history up to the first one's second (firstLive), so it holds the others too. Add-on 23
-marks those with NinjaTrader's own time (a T line's 7th field). Of a gap at the live edge (not a hole, older history
-or the AMT's), the marked trades sent in the first EARLY_MS after the first live trade (by the add-on's stamps, not the
-stored times: in the 16:00 break on_tick moves them into a session) are kept, and the history's last TAIL trades are
-held unwritten until its Z; then copies() pairs the two, print by print (price and size), in runs of COPY_RUN or more
-with COPY_KINDS different prints, in either order; each pair is kept once: the history's copy (in its order: a
-millisecond's trades as the exchange printed them) with the live trade's aggressor side, the live one taken out; and
-every minute either touched is built again from its trades. What isn't in such a run stays as it came. An error answer
-compares nothing, nor does a Z that finds the live trades not written yet (the database not writable), nor a history
-of 1-minute bars (a stretch over 3 days, no tick history: no trade to pair; the catch-up counts twice in their volume).
+NinjaTrader started mid-session (or its data connection back) raises a one-time catch-up of recent trades as live
+ones, its last trade (or the newest) first: the add-on asks the history up to the first one's second (firstLive), so
+it holds the others too; and a catch-up reaching back before where the stored data ended (the server restarted while
+NinjaTrader ran on, Dec 11 2026: ZN 823 trades, RTY 54, with 2 history trades each) repeats trades stored already.
+Add-on 23 marks the ones older than that second with NinjaTrader's own time (a T line's 7th field); add-on 25 waits
+for the server's V line before it sends what it queued, so a catch-up raised while the server was away keeps it. Of a
+gap at the live edge (not a hole, older history or the AMT's), every live trade sent in the first EARLY_MS after the
+first one (by the add-on's stamps, not the stored times: in the 16:00 break on_tick moves them into a session) makes
+its burst (_Burst), and the history's last TAIL trades are held unwritten until its Z. At the Z the history is written,
+then the burst's MARKED trades are compared with the rows before them (later_copies: the rule fix_catchup shares): the
+rows stored before the gap opened, of any side, from BEFORE_MS before its start (the newest BEFORE_MAX), and that
+history; print by print (price and size), in runs of COPY_RUN or more with COPY_KINDS different prints, in either
+order, each pair's earlier copy at the trade's own time (to the millisecond for the history's, within OFFSET_MS of the
+run's own difference for rows stored live), never a run's outermost TRIM pairs at either end. An unmarked trade is never
+taken out: nothing tells a real one from a copy (a busy market prints the same thing again milliseconds apart), so an
+unmarked catch-up (add-on 22 to 24, or what add-on 25 sent before the V line came; add-on 26 holds a marked trade for
+that line) stays twice, as before (fix_catchup mends it where its earlier copies are a history's unsided rows). Never
+the burst's first trade. Each pair is kept once (keep_once): the earlier copy stays where it is (the history's: a
+millisecond's trades as the exchange printed them), given the live trade's aggressor side if it has none, and the live
+one is taken out; every minute either is in is built again from its trades, and the symbol's charts and studies reload
+at once, as for any fill. The burst's trades that come after the Z (or all of it, when the Z came before the first live
+trade: the history asked up to the add-on's own now) are compared the same way once its EARLY_MS is over (a later
+trade, the add-on's heartbeat, or its connection's end). When in doubt, both stay: a copy left twice can be mended, a
+real trade taken out cannot. Every marked trade is stored as a catch-up row too (server 26: store.py's catchup_rows,
+models.Marked), so a copy this check leaves (a run's outermost TRIM, a run too short, a quiet market's) is told from a
+real trade later: fix_catchup takes it out where the gap's history holds a trade of its price and size at its mark's
+very millisecond, one for one. This check stays as it was, ends left twice: it decides while the history still comes
+and the database is live, on a run's evidence; what it leaves, tagged, is settled exactly offline, and nothing it
+leaves is a real trade lost. A Z that finds the live trades not written yet (the database not writable) compares
+nothing; an error answer, or a history of 1-minute bars (a stretch over 3 days, no tick history: no trade to pair; the
+catch-up counts twice in their volume), compares with the rows stored before the gap only.
 
 Then the holes inside the stored data of the last days (minutes with no bar while the market was open: NinjaTrader
 closed and its history not reached then, a fill that failed, its data connection lost while the add-on stayed
@@ -49,6 +69,7 @@ import time
 
 from . import sessions
 from .models import Bar, Tick
+from .store import has_catchup
 
 log = logging.getLogger(__name__)
 MAX_GAP_MS = 14 * 86_400_000     # older than this comes from backfill
@@ -56,10 +77,17 @@ LONG_GAP_MS = 90 * 86_400_000    # add-on 8+: each contract of a stretch across 
 MIN_GAP_MS = 120_000
 CHUNK = 20_000
 TAIL = 20_000                    # a live-edge gap's last trades, held unwritten till its Z: the catch-up's copies are there
-EARLY_MS = 30_000                # marked live trades (add-on 23) kept this long after the first live trade...
+EARLY_MS = 30_000                # a live-edge gap's burst: the live trades of this long after the first one...
 EARLY_MAX = 50_000               # ...this many at most
-COPY_RUN = 50                    # a live trade is the history's copy only inside a run of this many alike...
+COPY_RUN = 50                    # a live trade is an earlier one's copy only inside a run of this many alike...
 COPY_KINDS = 5                   # ...with this many different prints (price, size) in it
+BEFORE_MS = 10 * 60_000          # a burst is compared with the rows stored before its gap from this long before it...
+BEFORE_MAX = 20_000              # ...the newest this many (a catch-up of trades stored already: the server restarted)
+MARK_MS = 2_000                  # a marked trade's earlier copy is within this of its own time (the PC's clock against
+OFFSET_MS = 100                  # NinjaTrader's), and within this of the rest of its run's (one clock, one offset)
+TRIM = 8                         # a run's outermost pairs at each end left twice: where it may have reached real trades
+TIGHT_MS = 20                    # fix_catchup: a run cut where the live trades' stamps are further apart than this (a
+                                 # catch-up's lines come at once, real ones at the market's pace): only ever fewer pairs
 HOLE_DAYS = 7                    # holes inside the stored data looked for this far back
 HOLE_MIN_MS = 5 * 60_000         # open-market minutes with no bar that make a hole
 QUIET_HOLE_MIN_MS = 30 * 60_000  # for a thin market (quiet: no stale alerts) minutes without a trade are normal
@@ -123,7 +151,6 @@ class _Window:
         self.older = False                         # older history (GAP|...|older): 1-minute bars before anything stored
         self.late = False                          # ...not answered in time: the others go on; its answer is kept
         self.hold = False                          # only holds its alerts: NinjaTrader's last answer for it still coming
-        self.early: list[tuple[Tick, int]] = []    # marked live trades (add-on 23) as stored, with their own time
         self.moved: set[int] = set()               # minutes below the cutoff with live trades sent in the 16:00
                                                    # break, moved back into the closing session (moved())
         self.copies = 0                            # history trades that were live ones again: kept once (copies())
@@ -132,6 +159,183 @@ class _Window:
     def edge(self) -> bool:
         """The stretch up to the live trades: not a hole, older history or the AMT's prior day."""
         return not (self.hole or self.older or self.collect is not None)
+
+
+class _Burst:
+    """The live trades of a live-edge gap's first EARLY_MS (from its first live trade, by the add-on's stamps), to
+    compare with the rows before them (later_copies): a NinjaTrader catch-up is among them."""
+    def __init__(self, w: _Window, rowid0: int):
+        self.w = w                  # its gap's window
+        self.rowid0 = rowid0        # the rows stored when it opened (with the history's, the earlier copies)
+        self.first = None           # the add-on's stamp of its first live trade
+        # as stored, the time add-on 23+ marked it with (NinjaTrader's own: a catch-up's) or None, the add-on's stamp
+        self.trades: list[tuple[Tick, int | None, int]] = []
+        self.compared = 0           # how many of them were compared so far
+        self.paired: set[int] = set()   # those taken out (an earlier copy kept)
+        self.used: set[int] = set()     # rowids of the earlier copies kept
+        self.hist: tuple[int, int] | None = None   # the rowids (lo, hi] its gap's history took at its Z
+        self.answered = False       # its gap's Z came
+        self.over = False           # EARLY_MS on (or EARLY_MAX trades): no more trades in it
+        self.until: float | None = None   # its Z came before any live trade: a first one waits this long (monotonic)
+
+
+def _runs(got: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
+    """copies()' pairs as its runs: each one later trade after the other, its earlier copies one after the other in one
+    direction."""
+    out: list[list[tuple[int, int]]] = []
+    for i, k in got:
+        r = out[-1] if out else None
+        if r and k == r[-1][1] + 1 and (len(r) == 1 and abs(i - r[-1][0]) == 1 or len(r) > 1 and i - r[-1][0] == r[-1][0] - r[-2][0]):
+            r.append((i, k))
+        else:
+            out.append([(i, k)])
+    return out
+
+
+def _whole(run_pairs: list[tuple[int, int]], prints: list, run: int, kinds: int) -> list[list[tuple[int, int]]]:
+    """The stretches of these pairs one after the other (later and earlier) that are still a run: COPY_RUN long with
+    COPY_KINDS different prints."""
+    out, cur = [], []
+    for p in run_pairs:
+        if cur and not (p[1] == cur[-1][1] + 1 and abs(p[0] - cur[-1][0]) == 1):
+            out.append(cur)
+            cur = []
+        cur.append(p)
+    if cur:
+        out.append(cur)
+    return [c for c in out if len(c) >= run and len({prints[k] for _, k in c}) >= kinds]
+
+
+def _unshifted(runs: list, prints_e: list, prints_l: list, trim: int) -> list:
+    """`runs` (in the later trades' order) without the pairs a run may have taken one trade off: where two runs one
+    after the other line up the trades differently (a real trade among the copies, or a copy with no earlier one, puts
+    the next ones one row off), the end of the first that also matches the second's lining up, and the start of the
+    second that matches the first's, are not to be trusted (a market printing the same thing again matches either
+    way), with `trim` more pairs on the near side of them."""
+    cut = [set() for _ in runs]
+    for a in range(len(runs) - 1):
+        A, B = runs[a], runs[a + 1]
+        if len(A) < 2 or len(B) < 2:
+            continue
+        dA, dB = A[1][0] - A[0][0], B[1][0] - B[0][0]
+        for X, Y, dx, n_x, back in ((A, B, dA, a, True), (B, A, dB, a + 1, False)):
+            if dx != (dB if back else dA):
+                continue
+            seq = reversed(X) if back else X
+            same = 0
+            for i, k in seq:   # X's pairs, from its end towards the other run, also alike in Y's lining up
+                iy = Y[0][0] + dx * (k - Y[0][1])
+                if 0 <= iy < len(prints_e) and prints_e[iy] == prints_l[k]:
+                    same += 1
+                else:
+                    break
+            if same:
+                n = min(len(X), same + trim)
+                cut[n_x] |= set(X[-n:] if back else X[:n])
+    return [[p for p in r if p not in c] for r, c in zip(runs, cut)]
+
+
+def _trimmed(stretch: list, k: int) -> list:
+    """A run's pairs but its outermost `k` at each end: a run reached by matching prints alone can have taken real
+    trades next to the copies (a market printing the same thing again, a trade missing one side); those stay twice."""
+    return stretch[k:len(stretch) - k]
+
+
+def later_copies(earlier: list, later: list, marks: list | None = None, taken=(), run: int | None = None,
+                 kinds: int | None = None, trim: int | None = None, stamps: list | None = None) -> list[tuple[int, int]]:
+    """Which later trades are copies of earlier ones: the rule the live check (GapFill) and fix_catchup share. Rows are
+    (rowid, ts, price, size, side): `earlier` in time order, `later` as they came (None: one taken out or not stored,
+    which matches nothing). `taken`: earlier rowids paired already (they match nothing). (i, j) pairs, each row in one
+    at most, only inside runs of COPY_RUN or more alike one for one (price and size) with COPY_KINDS different prints
+    (copies()), and never a run's outermost TRIM pairs at either end. When in doubt, none: a copy left twice can be
+    mended, a real trade taken out cannot.
+    - `marks` given (the live check: NinjaTrader's own time for each later trade, add-on 23+, or None): the marked ones
+      alone, each with its earlier copy's time within MARK_MS of its mark and as far from it as the rest of its run's
+      (to the millisecond where COPY_RUN of them agree so: the history's times are NinjaTrader's own; else within
+      OFFSET_MS of the run's middle: rows stored live, at the PC's stamps). An unmarked trade is never one.
+    - no `marks` (fix_catchup, on what an older server stored): the pairs copies() takes of the two, as fix_catchup
+      always took them, but only those still in a run of COPY_RUN with COPY_KINDS once each run is cut where the later
+      trades' `stamps` (their ts if not given) are more than TIGHT_MS apart (a catch-up's lines come at once), and
+      trimmed: never one it would not have taken before."""
+    run = COPY_RUN if run is None else run
+    kinds = COPY_KINDS if kinds is None else kinds
+    trim = TRIM if trim is None else trim
+    e = [(r[2], r[3]) if r[0] not in taken else ("taken", k) for k, r in enumerate(earlier)]
+    pe = [(r[2], r[3]) for r in earlier]
+    lv = [(r[2], r[3]) if r is not None else ("none", j) for j, r in enumerate(later)]
+    pairs: list[tuple[int, int]] = []
+    if marks is None:
+        st = [r[1] if r is not None else None for r in later] if stamps is None else stamps
+        for r_ in _unshifted(_runs(copies(e, lv, run, kinds)), pe, lv, trim):
+            piece: list = []
+            for p_ in r_ + [None]:
+                if p_ is not None and (not piece or p_[1] == piece[-1][1] + 1 and st[p_[1]] is not None
+                                       and st[piece[-1][1]] is not None
+                                       and abs(st[p_[1]] - st[piece[-1][1]]) <= TIGHT_MS):
+                    piece.append(p_)
+                    continue
+                if len(piece) >= run and len({lv[k] for _, k in piece}) >= kinds:
+                    pairs += _trimmed(piece, trim)
+                piece = [p_] if p_ is not None else []
+        return pairs
+    js = [j for j, (at, r) in enumerate(zip(marks, later)) if at is not None and r is not None]
+    sub = [lv[j] for j in js]
+    for r_ in _unshifted(_runs(copies(e, sub, run, kinds)), pe, sub, trim):
+        if not r_:
+            continue
+        off = sorted(earlier[i][1] - marks[js[k]] for i, k in r_)
+        mode = max(set(off), key=off.count)
+        mid, tol = (mode, 0) if off.count(mode) >= run else (off[len(off) // 2], OFFSET_MS)
+        ok = [(i, k) for i, k in r_ if abs(earlier[i][1] - marks[js[k]] - mid) <= tol
+              and abs(earlier[i][1] - marks[js[k]]) <= MARK_MS]
+        for c in _whole(ok, sub, run, kinds):
+            pairs += [(i, js[k]) for i, k in _trimmed(c, trim)]
+    return pairs
+
+
+def rows_before(db, sym: str, since: int, until: int, limit: int = BEFORE_MAX, stored_by: int | None = None,
+                also: tuple[int, int] | None = None) -> list[tuple]:
+    """The stored rows of `sym` with since <= ts < until, any side, the newest `limit`, in time order (ts, rowid), as
+    (rowid, ts, price, size, side). `stored_by`: only those stored up to that rowid (before a burst's live trades) or,
+    `also`, in that rowid range (lo, hi] (its gap's history)."""
+    q = "SELECT rowid, ts, price, size, side FROM ticks WHERE symbol=? AND ts>=? AND ts<?"
+    args: list = [sym, since, until]
+    if stored_by is not None:
+        lo, hi = also if also is not None else (0, 0)
+        q += " AND (rowid<=? OR (rowid>? AND rowid<=?))"
+        args += [stored_by, lo, hi]
+    rows = db.execute(q + " ORDER BY ts DESC, rowid DESC LIMIT ?", (*args, limit)).fetchall()
+    return [tuple(r) for r in reversed(rows)]
+
+
+def keep_once(db, pairs: list, commit: bool = True) -> tuple[list, set[int]]:
+    """Each (earlier row, later row) later_copies (or fix_catchup's tags) paired: the later one taken out and the
+    earlier one kept, given the later one's aggressor side if it has none; in one transaction (`commit` False: the
+    caller's), a later one only while its earlier copy (that print) is still stored. A later one that is a catch-up row
+    (store.py) leaves its earlier copy in catchup_kept, for its catch-up: one copy of that catch-up stands for it, no
+    other. The pairs done, and the minutes either is in (to build again)."""
+    if commit:
+        with db:
+            return keep_once(db, pairs, False)
+    done, minutes = [], set()
+    tags = has_catchup(db)   # (a database no server of 26 opened has none: an update's look before it starts)
+    for e, lt in pairs:
+        if e[0] == lt[0] or not db.execute("SELECT 1 FROM ticks WHERE rowid=? AND ts=? AND price=? AND size=?",
+                                            (e[0], e[1], e[2], e[3])).fetchone():
+            continue
+        tag = db.execute("SELECT since, at FROM catchup_rows WHERE tick=? AND ts=? AND price=? AND size=?",
+                         (lt[0], lt[1], lt[2], lt[3])).fetchone() if tags else None
+        if not db.execute("DELETE FROM ticks WHERE rowid=? AND ts=? AND price=? AND size=?",
+                          (lt[0], lt[1], lt[2], lt[3])).rowcount:
+            continue
+        if tag:   # (its own tag went with it: the trigger)
+            db.execute("INSERT OR REPLACE INTO catchup_kept VALUES (?,?,?)", (e[0], tag[0], tag[1]))
+        if e[4] == 0 and lt[4] != 0:
+            db.execute("UPDATE ticks SET side=? WHERE rowid=?", (lt[4], e[0]))
+            minutes.add(e[1] // 60_000 * 60_000)
+        minutes.add(lt[1] // 60_000 * 60_000)
+        done.append((e, lt))
+    return done, minutes
 
 
 def shut(ts: int, group: str | None) -> bool:
@@ -231,6 +435,7 @@ class GapFill:
     def __init__(self, market):
         self.m = market
         self.windows: dict[str, _Window] = {}
+        self.bursts: dict[str, _Burst] = {}   # per symbol: its live-edge gap's first live trades, to compare
         self.status: dict[str, dict] = {}
         self.queue: dict[str, list[tuple[int, int]]] = {}   # holes still to ask for, per symbol
         self.changed: set[str] = set()   # filled, its charts not reloaded yet (once its holes are done)
@@ -249,6 +454,7 @@ class GapFill:
         self.older_failed: dict[str, int] = {}   # symbol -> older requests failed in a row
         self.older_filled: set[str] = set()      # older minutes from the last STUDY_DAYS stored: its studies reload once
         self.older_reloaded: dict[str, float] = {}   # symbol -> monotonic time its studies last reloaded for them
+        self.since = 0   # the highest ticks rowid stored when the add-on last connected: its catch-up's (models.Marked)
 
     def last_stored(self, sym: str) -> int | None:
         """End of the stored data: the last trade when trades reach the last 1-minute bar, else that bar's end
@@ -271,6 +477,7 @@ class GapFill:
         up to its first live trade once its data connection is up, and answers holes (add-on 6+). `older`: it answers
         older history (20+): that goes after these (next_older)."""
         self.m.flush_for_read()
+        self.since = self._rowid()   # (what was stored before this connection: its catch-up's rows come after)
         self.minutes_ok, self.contracts_ok, self.older_ok = minutes, contracts, older
         self.live_asks, self.reopen, self.nt_out = live, set(), set()
         self.older_busy = None
@@ -282,6 +489,7 @@ class GapFill:
             if sym in owned:
                 continue
             self.windows.pop(sym, None)
+            self.bursts.pop(sym, None)   # (one of the connection before: compared as it ended, disconnected())
             self.queue[sym] = self.holes(sym, now) if live else []   # older add-ons answer before NinjaTrader connects
             span = self.open(sym, now, flush=False, least=1 if live else MIN_GAP_MS,   # open end: any stretch at all
                              reach=self.reach())
@@ -332,7 +540,13 @@ class GapFill:
         w = self.windows[sym] = _Window(start, math.inf)
         w.stale = now - start >= MIN_GAP_MS   # (what older add-ons and the plugins are asked for at all)
         self.status[sym] = {"from": start, "to": None, "state": "asked"}
+        self.bursts.pop(sym, None)
+        if sym not in getattr(self.m, "trade_owner", {}):   # (a feed plugin's live trades: never compared)
+            self.bursts[sym] = _Burst(w, self._rowid())
         return start, now
+
+    def _rowid(self) -> int:
+        return self.m.store.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM ticks").fetchone()[0]
 
     def holes(self, sym: str, now: int) -> list[tuple[int, int]]:
         """Stretches inside `sym`'s stored data of the last HOLE_DAYS, since its last contract roll, with no 1-minute
@@ -505,6 +719,14 @@ class GapFill:
         if w and ts < w.cutoff:
             w.cutoff = max(ts, w.start)
 
+    def cut(self, sym: str) -> int | None:
+        """The stamp of the first live trade after the add-on connected (its live-edge gap's cutoff): its history is
+        stored only before it (tick()), or before the Z's time when the Z came first. None: no such gap open now, nor
+        its burst (models.Marked.cut)."""
+        b = self.bursts.get(sym)
+        w = b.w if b is not None else self.windows.get(sym)
+        return int(w.cutoff) if w is not None and w.edge and w.cutoff != math.inf else None
+
     def moved(self, sym: str, ts: int):
         """A live trade sent in the 16:00 CT break that Market.on_tick moved back to the closing session's last ms
         (`ts`, as stored): below the cutoff its stamp set, in a minute whose bar the history's trades replace at the
@@ -514,18 +736,67 @@ class GapFill:
         if w is not None and w.edge and not w.discard and ts < w.cutoff:
             w.moved.add(ts // 60_000 * 60_000)
 
-    def early(self, sym: str, tk: Tick, at: int, sent: int | None = None):
-        """A live trade add-on 23 marked with NinjaTrader's own time for it (`at`): older than the second its history
-        request stops at, so that history brings it again (NinjaTrader's catch-up of recent trades as it starts
-        mid-session). `tk` as stored; `sent` the add-on's stamp for it, as live() had it (tk.ts if not given: on_tick
-        moves one stamped in the 16:00 break into a session, 16:30 on to the next 17:00 open). Kept for its gap's Z
-        (copies()), if its gap is the live edge's and it was sent within EARLY_MS of the first live trade (by the
-        add-on's stamps, both), EARLY_MAX at most; never a feed plugin's symbol's."""
-        w = self.windows.get(sym)
-        if w is None or not w.edge or w.discard or w.cutoff == math.inf or sym in getattr(self.m, "trade_owner", {}) \
-                or (tk.ts if sent is None else sent) - w.cutoff >= EARLY_MS or len(w.early) >= EARLY_MAX:
+    def early(self, sym: str, tk: Tick, at: int | None, sent: int | None = None):
+        """A live trade, as stored (`tk`), into its live-edge gap's burst if it was sent within EARLY_MS of the burst's
+        first one (by the add-on's stamps: `sent`, tk.ts if not given; on_tick moves one stamped in the 16:00 break into
+        a session, 16:30 on to the next 17:00 open), EARLY_MAX at most; never a feed plugin's symbol's. `at`: the time
+        add-on 23+ marked it with (NinjaTrader's own, older than the second its history stops at: a catch-up's), None
+        if unmarked. The first one past them ends the burst: what came after its gap's Z is compared then (finish())."""
+        b = self.bursts.get(sym)
+        if b is None or b.over or b.w.discard or sym in getattr(self.m, "trade_owner", {}):
             return
-        w.early.append((tk, int(at)))
+        s = tk.ts if sent is None else sent
+        if b.first is None:
+            if b.until is not None and time.monotonic() > b.until:   # its Z came, and no live trade soon after
+                del self.bursts[sym]
+                return
+            b.first = s
+        if s - b.first >= EARLY_MS or len(b.trades) >= EARLY_MAX:
+            b.over = True
+            if b.answered:
+                self.finish(sym)
+            return
+        b.trades.append((tk, None if at is None else int(at), s))
+
+    def heard(self, stamp: int):
+        """The add-on's heartbeat (H line, its clock): bursts whose EARLY_MS is over end (finish()), those whose gap's
+        Z came with no live trade since, and none in EARLY_MS, go."""
+        for sym, b in list(self.bursts.items()):
+            if b.first is not None and stamp - b.first >= EARLY_MS:
+                b.over = True
+                if b.answered:
+                    self.finish(sym)
+            elif b.first is None and b.until is not None and time.monotonic() > b.until:
+                del self.bursts[sym]
+
+    def disconnected(self):
+        """The add-on's connection ended: each burst is as long as it gets; compared now with what is stored (a failed
+        write: both copies stay)."""
+        for sym in list(self.bursts):
+            try:
+                self.finish(sym)
+            except Exception:   # noqa: BLE001 (the database not writable: the connection's clean-up goes on)
+                log.exception("gap fill %s: its live trades not compared", sym)
+            self.bursts.pop(sym, None)
+
+    def finish(self, sym: str):
+        """`sym`'s burst is over: its trades not compared yet (those after its gap's Z, or all when the Z came before
+        the first) are compared now with the rows before them (_keep_once), and the minutes changed are built again and
+        reload at once, as for a fill. With live trades not written yet (the database not writable), both copies stay."""
+        b = self.bursts.pop(sym, None)
+        if b is None or b.compared >= len(b.trades) or len(b.trades) - len(b.paired) < COPY_RUN:
+            return
+        if self.m.flush_for_read(sym):
+            return
+        n, touched = self._keep_once(sym, b)
+        if touched:
+            self._rebuild(sym, touched, -1)
+        if n:   # every reader of its trades loads them again now (charts, footprints, profiles, the AMT...), as done()
+            st = self.status.get(sym)
+            if st is not None and "copies" in st:
+                st["copies"] += n
+            self.changed.add(sym)
+            self.settle(sym)
 
     def tick(self, sym: str, ts: int, price: float, size: int):
         w = self.windows.get(sym)
@@ -627,16 +898,29 @@ class GapFill:
         if w.edge and not open_end:
             # the live trades stored: to compare with, and the live minute's to merge with
             pending = self.m.flush_for_read(sym) or []
-            if kind == "ticks" and w.early and w.ticks and not pending:   # (else both kept, as before r23)
-                touched |= self._copies(sym, w)
             if live_min in w.minutes:   # the history's trades of the minute live ones start in: into its bar
                 touched.add(live_min)
             # live ones moved below the cutoff (sent in the 16:00 break), in a minute the history's trades replace: with
-            # no pair in the history (a catch-up too short to compare, or unmarked) that bar would hold its trades only
+            # no pair (a catch-up too short to compare) that bar would hold the history's trades only
             touched |= w.moved & set(w.minutes)
+        lo = self._rowid()
         self._write_ticks(w)
         self._write_rows(sym, w)
         merged = self._write_minutes(sym, w, open_end)
+        b = self.bursts.get(sym)
+        if b is not None and b.w is w:
+            b.answered = True
+            if kind == "ticks":
+                b.hist = (lo, self._rowid())   # the history's rows: copies of a catch-up's trades
+            if open_end:   # no live trade yet: the first ones to come, if soon, are compared once they are over
+                b.until = time.monotonic() + EARLY_MS / 1000
+            elif pending:   # both copies kept, nothing lost
+                del self.bursts[sym]
+            else:   # the burst so far; what comes after the Z, once it is over (finish())
+                w.copies, got = self._keep_once(sym, b)
+                touched |= got
+                if b.over:
+                    del self.bursts[sym]
         if touched:   # (those before the live minute were written above, from the history: counted once)
             self._rebuild(sym, touched, live_min, pending)
             merged += sum(k >= live_min for k in touched)
@@ -658,35 +942,57 @@ class GapFill:
         if not w.hole or not more or w.stale and not (len(more[0]) > 4 and more[0][4]):
             self.settle(sym)
 
-    def _copies(self, sym: str, w: _Window) -> set[int]:
-        """The marked live trades its history brought again (copies() of the trades still held): each kept once, the
-        history's (in its place: a millisecond's trades keep the exchange's order, however the catch-up came) with the
-        live one's aggressor side, the live one taken out, in one transaction with the history's trades still held,
-        which it writes. The minutes either was in, to build again."""
-        got = copies([(t.price, t.size) for t in w.ticks], [(tk.price, tk.size) for tk, _ in w.early])
-        if not got:
-            return set()
+    def _keep_once(self, sym: str, b: _Burst) -> tuple[int, set[int]]:
+        """`b`'s marked live trades (add-on 23+: NinjaTrader's own time on each, a catch-up's) against the rows before
+        them (later_copies): those stored before its gap opened, of any side (from BEFORE_MS before its start, the
+        newest BEFORE_MAX, older than its first live trade), and its history (written at the Z). An unmarked trade is
+        never taken out (no evidence it is a copy, however its price and size match), nor its first trade, nor one of
+        its own rows. Each pair kept once (keep_once): the earlier copy stays in its place (the history's: a
+        millisecond's trades keep the exchange's order, however the catch-up came) with the live trade's aggressor side
+        if it has none, the live one taken out. How many, and the minutes either was in, to build again."""
+        b.compared = len(b.trades)
+        if sum(at is not None for k, (_, at, _) in enumerate(b.trades) if k and k not in b.paired) < COPY_RUN:
+            return 0, set()   # only marked trades are ever taken out: an unmarked burst is not compared
         db = self.m.store.db
-        n, touched = 0, set()
-        with db:
-            for i, j in got:
-                h, tk = w.ticks[i], w.early[j][0]
-                if db.execute("DELETE FROM ticks WHERE rowid=(SELECT rowid FROM ticks WHERE symbol=? AND ts=? AND "
-                              "price=? AND size=? AND side=? ORDER BY rowid LIMIT 1)",
-                              (sym, tk.ts, tk.price, tk.size, tk.side)).rowcount:
-                    w.ticks[i] = Tick(h.symbol, h.ts, h.price, h.size, tk.side)
-                    n += 1
-                    touched |= {h.ts // 60_000 * 60_000, tk.ts // 60_000 * 60_000}
-                # else not stored (not found): both kept, as before r23, nothing lost
-            if n:   # (a live trade taken out only with its history's copy written)
-                db.executemany("INSERT INTO ticks VALUES (?,?,?,?,?)", [(t.symbol, t.ts, t.price, t.size, t.side)
-                                                                         for t in w.ticks])
-        w.copies = n
-        if n:
-            w.ticks = []
-            log.warning("gap fill %s: %d trades sent live came again in NinjaTrader's history (its catch-up as it "
-                        "started): kept once, at the history's time", sym, n)
-        return touched
+        ticks = [tk for tk, _, _ in b.trades]
+        # the burst's rows: the newest alike (stored after it opened, in the order they came; a rowid used again after
+        # the newest row went is the newest again)
+        pool: dict[tuple, list[tuple]] = {}
+        hist = b.hist or (0, 0)
+        for r in db.execute("SELECT rowid, ts, price, size, side FROM ticks WHERE symbol=? AND ts>=? AND ts<=? ORDER BY "
+                            "rowid", (sym, min(t.ts for t in ticks), max(t.ts for t in ticks))):
+            if not hist[0] < r[0] <= hist[1]:
+                pool.setdefault(tuple(r[1:]), []).append(tuple(r))
+        later: list = [None] * len(ticks)
+        own = set()
+        for k in range(len(ticks) - 1, -1, -1):
+            rows = pool.get((ticks[k].ts, ticks[k].price, ticks[k].size, ticks[k].side))
+            if rows:
+                r = rows.pop()
+                own.add(r[0])   # never an earlier copy, whatever its rowid
+                later[k] = r if r[0] > b.rowid0 else None   # (one with a rowid of before: not taken out)
+        later[0] = None   # its first trade: never one
+        for k in b.paired:
+            later[k] = None
+        if sum(r is not None for r in later) < COPY_RUN:
+            return 0, set()
+        until = b.w.cutoff if b.w.cutoff != math.inf else 1 << 62
+        earlier = [r for r in rows_before(db, sym, b.w.start - BEFORE_MS, until, stored_by=b.rowid0, also=b.hist)
+                   if r[0] not in own]
+        got = later_copies(earlier, later, [at for _, at, _ in b.trades], b.used)
+        if not got:
+            return 0, set()
+        done, touched = keep_once(db, [(earlier[i], later[j]) for i, j in got])
+        index = {later[j][0]: j for _, j in got}
+        for e, lt in done:
+            b.paired.add(index[lt[0]])
+            b.used.add(e[0])
+        if done:
+            before = sum(e[0] <= b.rowid0 for e, _ in done)
+            log.warning("gap fill %s: %d trades sent live came again in NinjaTrader's history or were stored already "
+                        "(its catch-up): kept once, the earlier copy (%d of them stored before the gap)", sym, len(done),
+                        before)
+        return len(done), touched
 
     def _rebuild(self, sym: str, minutes: set[int], live_min: int, pending: list[Tick] = ()):
         """These minutes' bars built again from their stored trades in time order (any stored before the gap, then the
@@ -987,6 +1293,7 @@ class GapFill:
         if w is None:
             return
         self.nt_out.add(sym)
+        self.bursts.pop(sym, None)
         if w.future is not None and not w.future.done():
             w.future.set_result(None)
         if self.older_busy is not None and self.older_busy[0] == sym:

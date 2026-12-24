@@ -103,7 +103,7 @@ def fill(ts, side, qty, price, i, acct="Live", sym="ES"):
             "point_value": 50.0, "commission": 2.04, "exec_id": f"x{i}", "order_id": f"o{i}", "name": "Entry"}
 
 
-FILLS_PARTS = ["fillTimer", "fillsSchedule", "fillsFrom", "fillsFetch", "jrTimer", "onFill"]
+FILLS_PARTS = ["fillSyms", "fillTimer", "fillsSchedule", "fillsFrom", "fillsFetch", "jrTimer", "onFill"]
 FILLS_JS = r"""
 const timers = new Map();
 let tid = 0;

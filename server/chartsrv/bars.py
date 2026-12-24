@@ -5,7 +5,7 @@ Spec strings: 15s 1m 5m 15m 1h 4h (time), 1D 2D 1W 2W 1M 3M 12M (calendar), 2000
 stored 1-minute bars. N days are N trading days (counted Monday-Friday from a fixed start, as one long chart would),
 N weeks and N months group from fixed starts too (3M: quarters, 12M: years). An RTH-only series (rth_only) keeps only the instrument's regular hours, its time bars aligned to
 the RTH open, as a NinjaTrader chart on an RTH trading-hours template; its session VWAP still counts every trade from the
-17:00 open, as the ETH chart's and the Session VWAP alert's do.
+17:00 open, as the ETH chart's and the Session VWAP alert's do, and so do its weekly to yearly VWAPs.
 Time bars align to the 17:00 CT session open; tick, volume and range bars restart at each session open,
 like NinjaTrader's default. A week holds the sessions of one Monday-Friday trade week, a month those whose trade
 date falls in it; their bars are stamped at the nominal 17:00 open the day before the first trade date."""
@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from .models import Bar, Tick
 from . import sessions
 from .sessions import SessionClock
-from .studies import RthClock, Vwap
+from .studies import PERIODS, RthClock, Vwap, period_key
 
 SPEC_RE = re.compile(r"^(\d+)([smhDWMtvrk])$")
 CALENDAR = {"1D": 400, "1W": 5 * 366 + 7, "1M": 20 * 366}   # spec -> days of 1-minute history to build from
@@ -83,6 +83,11 @@ class Series:
         self.rth_only = bool(rth_only and rth)
         self._rth_day = (None, 0)   # (RTH day, its open epoch ms)
         self.vwap, self.vwap_rth, self.rth_clock = Vwap(), Vwap(), RthClock(rth)
+        self.periods = {k: Vwap() for k in PERIODS}   # the VWAPs that restart each week, month, quarter, year
+        self._pk: tuple = (None, {})                   # (session open, its period keys)
+        # a history build's (studies.PeriodSeeds): called once, at the first trade or stored minute, to start the weekly
+        # to yearly VWAPs with their period's stored minutes before it
+        self.seeder = None
         self.tick_size = tick_size
         self.decimals = decimals
         self.bars: deque[Bar] = deque(maxlen=maxlen)
@@ -150,14 +155,30 @@ class Series:
     def vwap_only(self, m: Bar):
         """A stored 1m bar in none of this series' bars (outside an RTH chart's hours, or before its history's first
         bar): only into the VWAPs, by its typical price."""
+        self.vwap_only_at(m.t, m.h, m.l, m.c, m.v)
+
+    def vwap_only_at(self, t: int, h: float, l: float, c: float, v: float):
         if self.studies:
-            self._study(m.t + 59_999, (m.h + m.l + m.c) / 3, m.v, [])
+            self._study(t + 59_999, (h + l + c) / 3, v, [])
+
+    def period_keys(self, start: int) -> dict:
+        """The week, month, quarter and year the session opening at `start` counts toward (studies.period_key)."""
+        if self._pk[0] != start:
+            self._pk = (start, {k: period_key(start, k, self.group) for k in PERIODS})
+        return self._pk[1]
 
     def _study(self, ts: int, price: float, vol: float, bars: list[Bar]):
         if self.bulk and self._lazy and not (len(bars) == 1 and len(self._lazy) == 1 and bars[0] is self._lazy[0]):
             self._set_st(self._lazy, self._lazy_rth)   # the bars before this trade are done: their values as of now
             self._lazy = []
-        self.vwap.add(self.clock.locate(ts), price, vol)
+        if self.seeder is not None:
+            seed, self.seeder = self.seeder, None
+            seed(self, ts)
+        start = self.clock.locate(ts)
+        self.vwap.add(start, price, vol)
+        keys = self.period_keys(start)
+        for k, vw in self.periods.items():
+            vw.add(keys[k], price, vol)
         day = self.rth_clock.day(ts) if self.rth else None
         if day is not None:
             self.vwap_rth.add(day, price, vol)
@@ -169,12 +190,13 @@ class Series:
             self._set_st(bars, day is not None)
 
     def _set_st(self, bars: list[Bar], rth: bool):
-        e = self.vwap.value()
-        r = self.vwap_rth.value() if rth else None
+        """Each bar's study values as of its last trade (models.Bar.st): [VWAP, standard deviation] of the session, RTH
+        (empty outside RTH), week, month, quarter and year."""
         d = self.decimals + 2
-        st = [round(e[0], d), round(e[1], d), None, None] if e else [None, None, None, None]
-        if r:
-            st[2], st[3] = round(r[0], d), round(r[1], d)
+        st = []
+        for vw in (self.vwap, self.vwap_rth if rth else None, *self.periods.values()):
+            x = vw.value() if vw is not None else None
+            st += [round(x[0], d), round(x[1], d)] if x else [None, None]
         for b in bars:
             b.st = st
 

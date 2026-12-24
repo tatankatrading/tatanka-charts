@@ -182,10 +182,10 @@ const [cmpClear, altSetData, fpSchedule, setStudyData, indsUpdate, hemaClear, he
   legendStudies, dataWindow, cmpLegend, renderTf, renderStudiesMenu, barsLayout, watermarkLayout, replayLoad, tapeSymbol, amtRequest,
   tpoRequest, vpAll, gapRequest, amtLayout, ifRequest, renderPlanIf, renderRth, tabSync, applyPriceFormat, indsBuild, renderSymBtn,
   onSymbolChanged, viewSave, saveTabs, renderTabs, applyStudyState, amtFollow, lookStore, cellPost, authCheck, futureAdd, replayExit,
-  applyLock, setAuto, vpLiveTick] = Array(100).fill(noop);
+  applyLock, setAuto, vpLiveTick, ixSync] = Array(100).fill(noop);
 const TK_MULTI = false, TZ_EXCHANGE = 'America/Chicago', WL_FUT = /^([A-Z0-9]+)1!$/, VP_KINDS = [], SPEC_RE = /^\\d+[mhDWM]$/;
 const NY = { tz: 'America/New_York', rth: ['09:30', '16:00'], day: '00:00' }, CME = { tz: 'America/Chicago', rth: null, day: '17:00' };
-const local = { set: noop }, ax = { pick: '' }, drawings = { state: {}, load: noop, select: noop, update: noop };
+const local = { set: noop }, ax = { pick: '' }, drawings = { state: {}, load: noop, select: noop, update: noop, told: 0, barsChanged() { this.told += 1; } };
 const toast = (t) => toasts.push(t), send = (m) => sent.push(m), applyBars = (m) => merged.push(...m.bars);
 const isExtSym = (s) => !S.instruments[s], chartSym = (s) => s, wlKey = (s) => s, wlIsFormula = () => false, specLabel = (s) => s, specOk = () => true;
 const extSource = () => 'yahoo', extSpecFor = (s) => s, extSeries = () => false, calSpec = () => false, bigOn = () => false;
@@ -221,14 +221,24 @@ fire(EXT_RETRY_MS);   // asked again: the server remembers IBKR's timeout, Alpac
 reqs.at(-1).answer(answer('QQQ', 'alpaca', 'sip+iex', 690.5, 692.1));
 await settle();
 out.qqq = look();
+let told = drawings.told;
+const since = () => { const n = drawings.told - told; told = drawings.told; return n; };   // how often the range volume profiles were told to count again
 fire(10e3);   // the poll: IBKR back, its bars in full rather than joined onto Alpaca's
 reqs.at(-1).answer(answer('QQQ', 'ibkr', 'live', 690.6, 692.3));
 await settle();
 out.moved = { ...look(), merged: merged.length };
+out.told = [since()];
 fire(15e3);   // the next poll, the same source: joined on
 reqs.at(-1).answer({ ...answer('QQQ', 'ibkr', 'live', 690.6, 692.3), bars: bars(690.6, 692.4) });
 await settle();
 out.merged = merged.length;
+out.told.push(since());
+for (const more of [{ minutes: 'ibkr' }, { minutes: 'ibkr' }, { ibkr: true }, {}, { feed: 'delayed' }]) {   // its profiles from IBKR's history, or no longer; its bars IBKR's, or no longer
+  fire(15e3);
+  reqs.at(-1).answer({ ...answer('QQQ', 'ibkr', 'live', 690.6, 692.3), ...more });
+  await settle();
+  out.told.push(since());
+}
 setRth(true);   // regular hours: QQQ's ETH bars go too while the RTH ones load
 out.rth = look();
 setSymbol('SPY');   // a layout cell's symbol (or a watchlist pick) before QQQ's came: QQQ's answer is dropped
@@ -264,6 +274,7 @@ def test_switching_nq_to_qqq_never_shows_nqs_bars_or_price():
     assert out["moved"] == {"bars": 6, "candles": 6, "last": "692.30", "chg": "+0.62", "legend": "QQQ 4h · IBKR real time", "msg": "",
                             "merged": 0}
     assert out["merged"] == 1
+    assert out["told"] == [1, 0, 1, 0, 1, 1, 1]
     assert out["rth"] == {**nothing, "legend": "QQQ 4h RTH · loading…", "msg": "Loading QQQ 4h…"}
     assert out["spy"] == {"bars": 6, "candles": 6, "last": "600.00", "chg": "+1.00", "legend": "SPY 4h RTH · delayed", "msg": "",
                           "oldAborted": True}

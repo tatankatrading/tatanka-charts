@@ -9,6 +9,12 @@ add-on** (it has the server's Token in it, when one is set), put it in `Document
 (replace the old one), then New > NinjaScript Editor, F5. When the add-on running in NinjaTrader is older than the
 server, its card turns yellow and says so.
 
+After `update.cmd` copies a new add-on in, NinjaTrader still runs the old one until it is compiled: New > NinjaScript
+Editor, F5 (the bottom of the editor must show no errors; then the card no longer says the add-on is older than the
+server). Until then the old one works with the new server, without what the new one brings. **Coming from add-on 23 or
+older, press F5 before the next contract roll:** add-on 23 could roll a future by volume a week too early
+([CONNECTIONS.md](CONNECTIONS.md), "A wrong roll"); from 24 on the server checks a roll first.
+
 ## The NinjaTrader feed
 
 `ninjatrader/TatankaChartFeed.cs` is a NinjaTrader 8 add-on that forwards every live trade (price, size,
@@ -64,6 +70,17 @@ is connected (`another NinjaTrader add-on is connected to the server; trying aga
 and all, once the first closes. One whose `Token` is not the server's (`CHART_NT_TOKEN`, or the Token field in
 Connections > NinjaTrader) is turned away the same way (`wrong token: ...`), and the card says so.
 
+[The dot](CONNECTIONS.md#the-dot) at the top right tells a quiet market from a lost feed by what the add-on sends: a
+line every 5 seconds while it is connected, and each market's quotes every second while NinjaTrader gets its data. It
+needs no newer add-on.
+
+**The token** (add-on 27): when the server sets one (`CHART_NT_TOKEN`, or Token on Connections > NinjaTrader), put it
+on the first line of `Documents\NinjaTrader 8\tatanka_token.txt` (NinjaTrader's own folder, the one that holds `bin`,
+not `bin\Custom\AddOns`). The add-on reads it at each connection, so a new token needs no F5, and no copy of the
+add-on's source holds it. NinjaScript Output says `TatankaChartFeed: the token from ...tatanka_token.txt` (never the
+token itself). With no file, or an empty one, the add-on uses its `Token` line, as before (a download from
+Connections > NinjaTrader still has it filled in).
+
 **Your fills and positions** (for the journal): every account's fills as they happen, and the session's again on
 each connect; NinjaTrader's position for a contract a second after its last change (at most 5 s after its first,
 once 0.2 s pass with no change, so both events of a fill are in; 10 s if changes never stop), and every open one on
@@ -118,37 +135,83 @@ them. Raised with its last trade first, or newest first, the history (asked up t
 others again, and they were stored twice. Add-on 23 marks each trade older than that second with NinjaTrader's own
 time for it, and the server keeps one of each, at the history's (the exchange's) time with the live trade's buy/sell
 side, in the exchange's order (several trades in one millisecond too, however the catch-up came), and builds those
-minutes' bars again from their trades, stored and the live feed's own (open charts reload). That takes add-on 23 and a
-server that says it takes the mark (this one, on connecting; to an older server the add-on sends its trades unmarked,
-as before); the marked trades the add-on sent in the first 30 s after the first live trade (by its stamps, not the
-stored times: a catch-up raised in the 16:00 CT break, whose trades are stored in a session, is compared too); and a run
-of 50 or more of them matching the history trade for trade (price and size), in the same or the reverse order, with at
-least 5 different prints in it. Raised oldest first, the history stops before the catch-up, so nothing comes twice:
-those trades keep the time the add-on sent them at (in the break, as any trade stamped then: before 16:30 the closing
-session's last millisecond, from 16:30 the next 17:00 open). When the history fails, nothing is compared and nothing is
-lost. `/api/health` shows how many were kept once as `copies` under `gap_fill` (the server's log says so too). The
-add-on's volume check in NinjaScript Output still counts the catch-up, so it warns after such a start all the same
-(see [CONNECTIONS.md](CONNECTIONS.md)): that warning does not mean those trades were stored twice.
+minutes' bars again from their trades, stored and the live feed's own (open charts reload). Raised oldest first, the
+history stops before the catch-up, so nothing comes twice: those trades keep the time the add-on sent them at (in the
+break, as any trade stamped then: before 16:30 CT the closing session's last millisecond, from 16:30 the next 17:00
+open). When the history fails, nothing is lost. `/api/health` shows how many were kept once as `copies` under
+`gap_fill` (the server's log says so too). The add-on's volume check in NinjaScript Output still counts the catch-up,
+so it warns after such a start all the same (see [CONNECTIONS.md](CONNECTIONS.md)): that warning does not mean those
+trades were stored twice.
 
-Still stored twice:
-- a shorter run (a quiet market, one price and size again and again, never matches);
-- marked trades that come after the history's answer, or sent 30 s or more after the first live trade;
+Two more cases, when an update restarts the server while NinjaTrader runs on and the catch-up comes while the server is
+away:
+- **A catch-up queued while the server was away** (add-on 25). The add-on keeps what it queued until the server's
+  version line comes on connecting (3 s at most: a server before 23 sends none; at once if its queue is half full,
+  each line then marked if the version line has come by the time it goes), so those trades keep their mark. Add-on 24
+  sent its queue first, every trade of it without the mark. Its quotes go once the queue has gone. Add-on 26 closes
+  the half-full case too: a marked trade the queue reaches before the version line came waits for the line there,
+  everything queued after it waiting with it, in order, until the line comes, 3 s from connecting have passed (a
+  server before 23, which takes no mark: then it goes unmarked, as before) or the queue is three quarters full
+  (nothing is dropped for the wait). A server that closes the connection meanwhile (stopped for an update) gets
+  nothing more on it (lines written into a closed connection are lost): the held trade goes first on the next one.
+- **A catch-up of trades the server had stored already**, from before where the stored data ended (the history is
+  asked from there, so it never holds them): marked, server 25 compares it with the trades stored in the 10 minutes
+  before the gap too (the newest 20,000, any buy/sell side).
+
+What the server takes out, and only that: a live trade marked with NinjaTrader's own time (add-on 23 and later, when
+the mark reaches the server; add-on 25 also for a catch-up queued while the server was away, add-on 26 also when that
+queue was half full), sent in the first 30 s
+after the first live trade (by the add-on's stamps, not the stored times: a catch-up raised in the 16:00 CT break,
+whose trades are stored in a session, is compared too), inside a run of 50 or more marked trades matching the trades
+before them trade for trade (price and size), in the same or the reverse order, with at least 5 different prints in
+it, each copy's time agreeing with the mark (to the millisecond where the run's copies are the history's; within 0.1 s
+of the run's own difference where they were stored live, and 2 s at most), and never the run's outermost 8 at either
+end (there a run can have reached real trades whose prints happen to match). Of each pair the earlier copy stays where
+it is (given the live trade's side if it had none) and the live one goes; every minute either was in is built again,
+and every chart and study of the market reloads at once. Marked trades sent after the history's answer (or all of
+them, when the answer came before the first live trade) are compared once their 30 s are over.
+
+Server 26 also stores every marked trade as a catch-up row (a tag beside the trade: which trade, its mark, its
+catch-up), so what this leaves twice of a marked catch-up is told from real trades later: `fix_catchup` takes out a
+tagged trade where the gap fill's history (stored up to the connection's first live trade) holds a trade of its price
+and size at the very millisecond of its mark, one for one, the history's row kept with the live side, and never an
+untagged trade of that catch-up ([CONNECTIONS.md](CONNECTIONS.md)). Copies of trades stored live before the gap (the
+server restarted while NinjaTrader ran on) have no such history row: the live check's runs alone keep those once. The live check itself still
+leaves a run's outermost 8: it decides while the history is still coming in and charts are open, on a run's evidence;
+a copy it leaves is settled exactly later, never lost, where a real trade it took out could not come back.
+
+An unmarked trade is never taken out: in a busy market real trades print the same thing milliseconds apart, and
+nothing tells them from a copy. So an unmarked catch-up (add-on 22 or older; add-on 23 or 24 when it queued the
+catch-up while the server was away; add-on 25 for the part it sent before the server's version line came, its queue
+half full) stays twice, as before; `fix_catchup` mends a wholly unmarked one where the history holds it, by the rule
+before ([CONNECTIONS.md](CONNECTIONS.md)).
+
+Still stored twice by the live check (the marked ones among them, tagged, until `fix_catchup` runs: it takes out each
+whose history row is there at its mark's millisecond):
+- an unmarked catch-up, as above;
+- the first live trade, the marked run's outermost 8 at each end, and a shorter run (a quiet market, one price and
+  size again and again, never matches; nor does one with fewer than 5 different prints);
+- marked trades sent 30 s or more after the first live trade;
+- a marked copy whose time doesn't agree with the trade's own (the PC's clock off by more than 2 s, a history whose
+  times NinjaTrader rounds), and the trades near where a run lines up one trade off (a copy missing). Past the 8
+  from there, where the earlier rows are stored live at the PC's stamps (the server restarted while NinjaTrader ran
+  on), the line of the trade whose stored row is missing can go while the line of another trade of the same price
+  and size stays in its place: the count, volume and prices stay exact, but that row's time is the catch-up's and its
+  buy/sell side can differ;
 - of a catch-up of more than 20,000 trades, those before the history's last 20,000 (only those are held back to
   compare; the history writes the older ones as they come);
-- trades the add-on queued before the server's version line came on that connection (a catch-up raised while the
-  add-on was not yet connected to the server): it sends them unmarked;
-- catch-up trades from before where the stored data ended (the history is asked from there, so it never holds them);
-- the add-on reconnecting before the history's answer: a stretch of 5 minutes or more of open market with no
-  1-minute bar comes back as a hole, which is not compared; a shorter one is not asked again, so nothing in it is
-  stored twice, but its trades from before the catch-up never come (as before add-on 23);
+- copies of trades stored more than 10 minutes (or 20,000 trades) before the gap;
+- the add-on reconnecting before the history's answer: its marked trades are compared as the connection ends, with the
+  trades stored before the gap only; a stretch of 5 minutes or more of open market with no 1-minute bar comes back as a
+  hole, and a hole's history is not compared; a shorter one is not asked again, so nothing in it is stored twice, but
+  its trades from before the catch-up never come (as before add-on 23);
 - live trades still waiting to be written when the history's answer comes (the database not writable just then): both
   kept, nothing lost;
 - a history answered as 1-minute bars: a stretch over 3 days (the add-on asks it as bars from the start: NinjaTrader
   closed Friday at noon and started Monday afternoon, or after a long weekend), a data provider with no tick history,
-  or trades failing where bars work. Bars have no trade to pair, so nothing is compared: the catch-up's trades are
-  stored once, at the add-on's stamps, but count twice in the bars, in the history's bars of their own minutes and
-  again in the live minute's;
-- everything from add-on 22 or older.
+  or trades failing where bars work. Bars have no trade to pair, so only a marked catch-up is compared, with the trades
+  stored before the gap: the catch-up's trades are stored once, at the add-on's stamps, but count twice in the bars, in
+  the history's bars of their own minutes and again in the live minute's.
 
 When NinjaTrader answers a history request with an error (on Nov 16 it answered every one with `Panic` until it was
 restarted), add-on 23 asks twice more each way it asks, 30 s apart, then answers the error: a stretch with a whole
@@ -182,4 +245,7 @@ Which futures: the server's list (**Connections > App > Instruments**, [CONNECTI
 which roots it charts and the add-on forwards each one's trades; its own `Contracts` list (ES, NQ, CL, GC, MES, MNQ)
 is forwarded from its start. A root the server's list leaves out (one of those, or one taken off Instruments while
 NinjaTrader runs) is quoted only from then, as a watchlist future, and the add-on names its quote's contract at each
-roll, so a price alert on it never fires on the jump between contracts.
+roll, so a price alert on it never fires on the jump between contracts. The quotes of a future the server charts are
+the contract it forwards, the chart's. For one another feed charts (a feed plugin), the add-on quotes it on its own roll
+dates: the watchlist shows those quotes (and takes that settlement) only while they are of the month the chart is on
+([WATCHLIST.md](WATCHLIST.md), "Futures: which contract is quoted").

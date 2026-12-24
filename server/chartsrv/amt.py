@@ -2,7 +2,10 @@
 # This Source Code Form is subject to the Mozilla Public License, v. 2.0.
 # If a copy of the MPL was not distributed with this file, obtain one at https://mozilla.org/MPL/2.0/.
 """Tatanka AMT Toolkit calculation engine, ported from the NinjaTrader 8 source
-(tatankatrading/tatanka-indicators, ninjatrader/TatankaAmtToolkit.cs, v1.2.4).
+(tatankatrading/tatanka-indicators, ninjatrader/TatankaAmtToolkit.cs, v1.2.4). Two Tatanka Charts additions go beyond
+that source, each place marked: the yearly open (yrOpen, the yr_* settings), and the prior week's and month's high and
+low and the Daily ATR from the daily bars a 1D chart shows where the stored minutes are short (Fill From Daily Bars When
+Minutes Are Short, daily_fill; amt_daily.py).
 
 The Engine mirrors the C# Engine statement for statement and keeps its names, so the two can be read side
 by side: CT sessions, profile row rules, prior-day/month value, initial balance, overnight inventory and
@@ -156,6 +159,18 @@ DEFAULTS = {
     'wk_open_lb_size': "Normal",
     'opens_txt_c': 0x00FFFFFF,
     'wk_alert_open': True,
+    # Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: the yearly open (yrOpen), set as the weekly open's
+    # are. Its alert is off by default, so no alert set starts sending new messages.
+    'yr_showOpen': True,
+    'yr_c_open': 0xFF00BCD4,   # AQUA: apart from wkOpen's white and the RTH open's (dOpen) blue
+    'yr_open_width': 2,
+    'yr_open_offset': 2,
+    'yr_open_style': "Solid",
+    'yr_open_lb_size': "Normal",
+    'yr_alert_open': False,
+    # Tatanka Charts addition beyond the NinjaTrader v1.2.4 source: Fill From Daily Bars When Minutes Are Short (pwHigh,
+    # pwLow, pmHigh, pmLow and the Daily ATR, amt_daily.py). Off: only the stored minutes, as NinjaTrader v1.2.4.
+    'daily_fill': True,
     'amt_enable': True,
     'amt_sess': "1700-0830:123456",
     'amt_del_sess': "1500-1505",   # the OVN lines go, and their alerts end, at the RTH close (NinjaTrader 1.2.2)
@@ -865,6 +880,21 @@ class Engine:
         self.MinuteTrades = None
         self.inventoryFrozen, self.dayType, self.pivotBias = "---", "DEVELOPING", "---"
         self.dayColor = GRAY
+        # Tatanka Charts addition (not in NinjaTrader v1.2.4): the yearly open, the open of the first bar of the year's
+        # first trade date (its Globex open the evening before). YearOpenOf(year) gives (start, price) of that open when
+        # the bars fed begin after it (AmtRunner, from what the hub found stored: the year's first 1-minute bar, else its
+        # first daily bar), or None: then no line.
+        self.year = self.yearStart = DMIN
+        self.yearOpen = NAN
+        self.YearOpenOf = None
+        # Tatanka Charts addition (not in NinjaTrader v1.2.4): the prior week's and month's high and low from daily bars
+        # where the minutes fed don't cover that whole week or month (the history's first one, and the one before it).
+        # DailyHL(kind, start) gives the high and low of the "week" or "month" starting `start` from the daily bars a 1D
+        # chart shows (NaN, NaN: none, and the runner says why; asked again at each new trade date while so); None (Fill
+        # From Daily Bars off): never, as NinjaTrader. pwFill, pmFill: the week and month the lines in force were asked of
+        # them for (DMIN: from the minutes).
+        self.DailyHL = None
+        self.pwFill = self.pmFill = DMIN
 
     # row sizes
     def RowStep(self, mult):
@@ -968,6 +998,42 @@ class Engine:
                 return False
         return True
 
+    def YearFirstOpen(self, t: datetime) -> bool:
+        """Tatanka Charts addition (not in NinjaTrader v1.2.4): a 17:00 bar that opens its year's first trade date, by
+        the calendar: no earlier session of that year trades (New Year's Day closed: the session opening Jan 1 17:00).
+        Without a calendar Process takes the first 17:00 bar of a new year after the year before's bars."""
+        if minute_of(t) != 1020:
+            return False
+        y = self.TradeDate(t).year
+        for back in range(1, 15):
+            c = t - timedelta(days=back)
+            if self.TradeDate(c).year != y:
+                return True
+            if sessions.is_open(int(c.replace(tzinfo=sessions.CT).timestamp() * 1000) + 60_000, self.Calendar):
+                return False
+        return True
+
+    def YearRoll(self, b: Bar, y: datetime):
+        """Tatanka Charts addition (not in NinjaTrader v1.2.4): the first bar of a new year's trade dates. Its open is
+        the yearly open when it is the year's first session's open (as the weekly open is the week's first open); history
+        that begins later takes the open stored for the year (YearOpenOf), never this bar's."""
+        first = minute_of(b.Start) == 1020 and (self.YearFirstOpen(b.Start) if self.Calendar else self.year != DMIN)
+        self.year = y
+        if first:
+            self.yearOpen, self.yearStart = b.Open, b.Start
+            return
+        seed = self.YearOpenOf(y.year) if self.YearOpenOf is not None else None
+        if seed is not None and seed[0] <= b.Start and valid(seed[1]):
+            self.yearStart, self.yearOpen = seed
+        else:
+            self.yearOpen, self.yearStart = NAN, b.Start
+
+    def LateYearOpen(self, year: int, start: datetime, price: float):
+        """Tatanka Charts addition (not in NinjaTrader v1.2.4): the year's open found after its bars were fed (the hub's
+        lookup answering late), taken while the engine is in that year without one."""
+        if self.year != DMIN and self.year.year == year and not valid(self.yearOpen) and valid(price):
+            self.yearStart, self.yearOpen = start, price
+
     def Halted(self, t: datetime) -> bool:
         """A holiday halt's short session (MLK Day before 12:00): no RTH, IB or settlement; it counts as overnight."""
         return bool(self.Calendar) and t.hour < 17 and sessions.holiday_halt(t.date(), self.Calendar)
@@ -1050,9 +1116,11 @@ class Engine:
             self.macro = Profile(self.ValueStep(row_mult(self.S.row_scale, lastPrice, self.Step)), self.S.MaxProfileRows)
             self.macroKey = key
 
-    def Process(self, b: Bar, subbars: list[Bar] | None, daily: DailyValue | None, visuals: bool = True) -> Frame:
+    def Process(self, b: Bar, subbars: list[Bar] | None, daily: DailyValue | None, visuals: bool = True,
+                seeded: DailyValue | None = None) -> Frame:
         """visuals=False skips the developing-profile stats and the frame's drawing lists (history replay);
-        the engine state it leaves behind is identical."""
+        the engine state it leaves behind is identical. seeded (a Tatanka Charts addition, not in NinjaTrader v1.2.4):
+        the day before from a Daily ATR seeded with daily bars before the minutes, used only while `daily`'s is none."""
         S = self.S
         f = Frame(b)
         d = self.TradeDate(b.Start)
@@ -1098,6 +1166,10 @@ class Engine:
         if newWeek:
             if self.weekFull:
                 self.pwH, self.pwL = self.weekH, self.weekL
+                self.pwFill = DMIN
+            elif self.DailyHL is not None:   # Tatanka Charts addition: a week the minutes don't cover, from daily bars
+                self.pwFill = self.week if self.week != DMIN else w - timedelta(days=7)
+                self.pwH, self.pwL = self.DailyHL("week", self.pwFill)
             self.NakedRoll(self.nw, "Weekly", self.weekFull, S.npoc_w_show, S.npoc_w_w, b.Start)
             sunday_open = self.WeekFirstOpen(b.Start)   # a week's first open
             self.weekFull = self.week != DMIN or sunday_open
@@ -1111,6 +1183,10 @@ class Engine:
                 self.pmH, self.pmL = self.monthH, self.monthL
                 if self.mm.Rows:   # a whole month of minutes: its value as its profile and nPOC have it, not the 30-minute bars'
                     self.prevMonth, self.pmMinutes = self.mm.Stats(S.mvp_val_pct), self.month
+                self.pmFill = DMIN
+            elif self.DailyHL is not None:   # Tatanka Charts addition: a month the minutes don't cover, from daily bars
+                self.pmFill = self.month if self.month != DMIN else month(m - timedelta(days=1))   # (its value: minutes only)
+                self.pmH, self.pmL = self.DailyHL("month", self.pmFill)
             self.NakedRoll(self.nm, "Monthly", self.monthFull, S.npoc_m_show, S.npoc_w_m, b.Start)
             self.monthFull = self.month != DMIN
             self.month, self.monthStart, self.monthH, self.monthL = m, b.Start, b.High, b.Low
@@ -1118,6 +1194,15 @@ class Engine:
             self.mm = Profile(self.RowStep(self.rowMult), lim)
         else:
             self.monthH, self.monthL = _max(self.monthH, b.High), _min(self.monthL, b.Low)
+        if newDay and self.DailyHL is not None:
+            # Tatanka Charts addition (not in NinjaTrader v1.2.4): a week or month the daily bars couldn't give yet is
+            # asked for again at each new trade date (a whole stored day to check Yahoo's bars against may be done now)
+            if not newWeek and self.pwFill != DMIN and not valid(self.pwH):
+                self.pwH, self.pwL = self.DailyHL("week", self.pwFill)
+            if not newMonth and self.pmFill != DMIN and not valid(self.pmH):
+                self.pmH, self.pmL = self.DailyHL("month", self.pmFill)
+        if self.year != datetime(d.year, 1, 1):   # Tatanka Charts addition (not in NinjaTrader v1.2.4): the yearly open
+            self.YearRoll(b, datetime(d.year, 1, 1))
         # Naked POC profiles use the 1-minute bars inside this chart bar; the chart bar is the fallback.
         if S.npoc_enable:
             for one in (subbars if subbars else [b]):
@@ -1273,6 +1358,11 @@ class Engine:
         dtr = NAN if daily is None else max(self.tradeH - self.tradeL, abs(self.tradeH - daily.Close), abs(self.tradeL - daily.Close))
         L = S.daily_atr_length
         f.DailyAtr = (daily.Atr * (L - 1) + dtr) / L if daily is not None and valid(daily.Atr) else NAN
+        if not valid(f.DailyAtr) and seeded is not None and valid(seeded.Atr):
+            # Tatanka Charts addition (not in NinjaTrader v1.2.4): too few days of minutes for the Daily ATR Period, so the
+            # daily bars before them seed it (the runner's, Fill From Daily Bars); a day the minutes have stays theirs
+            sdtr = max(self.tradeH - self.tradeL, abs(self.tradeH - seeded.Close), abs(self.tradeL - seeded.Close))
+            f.DailyAtr = (seeded.Atr * (L - 1) + sdtr) / L
         zoneAtr = f.DailyAtr   # the level zones' ATR is the Daily ATR Period's, as the dashboard's (it was always 14)
         if rth:
             self.Classify(b, dailyVwap, f.DailyAtr)
@@ -1326,6 +1416,8 @@ class Engine:
             self.Cross(f, "pwHigh", self.pwH, S.pw_alert_hl and S.pw_enable and S.pw_showH, False)
             self.Cross(f, "pwLow", self.pwL, S.pw_alert_hl and S.pw_enable and S.pw_showL, False)
             self.Cross(f, "Weekly Open", self.weekOpen, S.wk_alert_open and S.wk_showOpen, False)
+            if S.yr_showOpen:   # Tatanka Charts addition (not in NinjaTrader v1.2.4): the yearly open's cross
+                self.Cross(f, "Yearly Open", self.yearOpen, S.yr_alert_open, False)
             cc = S.cc_alert_va and S.cc_enable
             self.Cross(f, "pdPOC", self.prevDay.Poc, cc and S.cc_show_poc, False)
             self.Cross(f, "pdVAH", self.prevDay.Vah, cc and S.cc_show_vah, False)
@@ -1518,7 +1610,7 @@ class Engine:
             return "PriorDay"
         if name.startswith("pd"):
             return "PriorValue"
-        if name in ("dOpen", "wkOpen"):
+        if name in ("dOpen", "wkOpen", "yrOpen"):   # yrOpen: a Tatanka Charts addition (not in NinjaTrader v1.2.4)
             return "Opens"
         if name.startswith("pw"):
             return "PriorWeek"
@@ -1632,6 +1724,8 @@ class Engine:
         self._pd_lines(f)   # pd lines, prior-day value, daily open: the C# order
         if S.wk_showOpen:
             self.Line(f, "wkOpen", self.weekOpen, self.weekStart, S.wk_c_open, S.wk_open_width, S.wk_open_style, S.wk_open_offset, S.wk_open_lb_size, True, "None", S.opens_txt_c)
+        if S.yr_showOpen:   # Tatanka Charts addition (not in NinjaTrader v1.2.4): the yearly open, drawn as the weekly open
+            self.Line(f, "yrOpen", self.yearOpen, self.yearStart, S.yr_c_open, S.yr_open_width, S.yr_open_style, S.yr_open_offset, S.yr_open_lb_size, True, "None", S.opens_txt_c)
         if S.pw_enable:
             if S.pw_showH:
                 self.Line(f, "pwHigh", self.pwH, self.weekStart, S.pw_col, S.pw_width, S.pw_style_in, S.pw_offset, S.pw_lb_size_in, True, "None")

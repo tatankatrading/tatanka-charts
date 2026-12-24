@@ -22,11 +22,11 @@ ES = Instrument("ES", "E-mini S&P 500", 0.25, 50)
 NQ = Instrument("NQ", "E-mini Nasdaq-100", 0.25, 20)
 CT = ZoneInfo("America/Chicago")
 MIN = 60_000
-# invented levels: NQ S1 27460.00, S2 27425.00; ES S1 7490.00 (the prices in the panel)
+# invented levels: NQ S1 27460.00, S2 27425.00; ES S1 7099.50 (the prices in the panel)
 NQ_LV = LevelSet("NQ", 27500.0, (27550.0, 27600.0), (27460.0, 27425.0, 27390.0), "2026-11-16")
-ES_LV = LevelSet("ES", 7510.0, (7530.0, 7550.0), (7490.0, 7470.0), "2026-11-16")
-ZONE = ("P|7490.50|7519.25|November's VAL at the base; it held Nov 4 and Nov 10 and lines up with NQ's Friday low.\\n"
-        "Down one: Friday's cover was erased after hours.")
+ES_LV = LevelSet("ES", 7119.5, (7139.5, 7159.5), (7099.5, 7079.5), "2026-11-16")
+ZONE = ("P|7100.00|7124.00|The month's low edge, seen twice already, beside a low of the other index.\\n"
+        "Down one: the late buying was gone by the evening.")
 LEVEL = {"levels": "all", "tolerance_ticks": 0, "rearm_ticks": 8}
 ROWS = {"rows": "all", "tolerance_ticks": 0, "rearm_ticks": 8}
 
@@ -188,21 +188,21 @@ def test_waits_saved_badly_are_left_out(tmp_path):
 
 # ---- If/Then rows: the ES zone two ticks above S1 ---------------------------------------------------------------------
 ES_PATH = [
-    (ms("09:09:30"), 7486.00),                             # first look: armed
-    (ms("09:09:52"), 7489.00), (ms("09:09:53"), 7490.00),
-    (ms("09:09:55"), 7490.50),                             # into the zone from below: fires
-    (ms("09:10:30"), 7489.25), (ms("09:11:00"), 7488.50),  # 8 ticks under it: re-armed
-    (ms("09:11:25"), 7490.50),                             # 2
-    (ms("09:11:33"), 7488.25), (ms("09:11:41"), 7490.50),  # 3
-    (ms("09:12:10"), 7488.50), (ms("09:12:23"), 7490.50),  # 4
-    (ms("09:12:28"), 7488.50), (ms("09:12:33"), 7490.50),  # 5
+    (ms("09:09:30"), 7095.50),                             # first look: armed
+    (ms("09:09:52"), 7098.50), (ms("09:09:53"), 7099.50),
+    (ms("09:09:55"), 7100.00),                             # into the zone from below: fires
+    (ms("09:10:30"), 7098.75), (ms("09:11:00"), 7098.00),  # 8 ticks under it: re-armed
+    (ms("09:11:25"), 7100.00),                             # 2
+    (ms("09:11:33"), 7097.75), (ms("09:11:41"), 7100.00),  # 3
+    (ms("09:12:10"), 7098.00), (ms("09:12:23"), 7100.00),  # 4
+    (ms("09:12:28"), 7098.00), (ms("09:12:33"), 7100.00),  # 5
 ]
-ENTERED = "ES entered 7490.50–7519.25"
+ENTERED = "ES entered 7100.00–7124.00"
 
 
 def test_an_if_then_row_waits_by_itself(tmp_path):
     """The panel's zone, Every time: 5 rows. Once every 5 minutes: the first, then the zone waits while the plan's
-    other rows (a line at 7495) fire as usual. The zone, re-armed and back in it meanwhile, sends nothing for that:
+    other rows (a line at 7104.5) fire as usual. The zone, re-armed and back in it meanwhile, sends nothing for that:
     price still in it when its 5 minutes are up did not just come in, so it fires on the next entry. A new paste that
     keeps the row (its LO and HI as written, the text changed) keeps its wait."""
     every_time = Rig(tmp_path / "a", {"ES": ZONE})
@@ -210,28 +210,28 @@ def test_an_if_then_row_waits_by_itself(tmp_path):
     every_time.run("ES", ES_PATH)
     assert [t for t, m in every_time.got() if m.startswith(ENTERED)] == ["09:09:55", "09:11:25", "09:11:41", "09:12:23", "09:12:33"]
 
-    r = Rig(tmp_path / "b", {"ES": ZONE + "\nL|7495|7495|the line"})
+    r = Rig(tmp_path / "b", {"ES": ZONE + "\nL|7104.5|7104.5|the line"})
     r.add("ES", "ifthen", ROWS, every=5)
     r.run("ES", ES_PATH)
-    r.run("ES", [(ms("09:13:00"), 7493.0), (ms("09:13:10"), 7495.0)])   # the line: fires, the zone still waits
-    r.paste("ES", ZONE.replace("Friday's cover", "the cover") + "\nL|7495|7495|the line")
-    r.run("ES", [(ms("09:14:00"), 7491.0), (ms("09:14:54"), 7490.75)])   # zone row kept: still waiting
-    r.run("ES", [(ms("09:14:56"), 7490.75), (ms("09:15:30"), 7505.0)])  # 5 minutes on, in it all along: no entry
+    r.run("ES", [(ms("09:13:00"), 7102.5), (ms("09:13:10"), 7104.5)])   # the line: fires, the zone still waits
+    r.paste("ES", ZONE.replace("the late buying", "late buying") + "\nL|7104.5|7104.5|the line")
+    r.run("ES", [(ms("09:14:00"), 7100.5), (ms("09:14:54"), 7100.25)])   # zone row kept: still waiting
+    r.run("ES", [(ms("09:14:56"), 7100.25), (ms("09:15:30"), 7114.5)])  # 5 minutes on, in it all along: no entry
     assert len(r.fired) == 2
-    r.run("ES", [(ms("09:16:00"), 7490.25), (ms("09:16:10"), 7490.50)])  # out a tick and back in: an entry
+    r.run("ES", [(ms("09:16:00"), 7099.75), (ms("09:16:10"), 7100.00)])  # out a tick and back in: an entry
     said = [(t, m.split(":")[0] if m.startswith(ENTERED) else m) for t, m in r.got()]
-    assert said == [("09:09:55", ENTERED), ("09:13:10", "ES touched 7495.00: the line"), ("09:16:10", ENTERED)]
+    assert said == [("09:09:55", ENTERED), ("09:13:10", "ES touched 7104.50: the line"), ("09:16:10", ENTERED)]
 
 
 # ---- study alerts: the one level they watch ------------------------------------------------------------------------
 def test_a_study_alert_waits_its_minutes(tmp_path):
     r = Rig(tmp_path)
-    r.eng.studies = lambda sym, p, ts: (7400.0, 1)   # (level, its session)
+    r.eng.studies = lambda sym, p, ts: (7009.5, 1)   # (level, its session)
     r.add("ES", "study", {"study": "vwap", "band": 0, "tolerance_ticks": 0, "rearm_ticks": 4}, every=15)
-    swings = [7402.0, 7400.0] * 10                   # 8 ticks away and back: re-armed each time
+    swings = [7011.5, 7009.5] * 10                   # 8 ticks away and back: re-armed each time
     r.run("ES", [(ms("09:00:00") + i * 30_000, p) for i, p in enumerate(swings)])   # 10 minutes of it
     assert [t for t, _ in r.got()] == ["09:00:30"]
-    r.run("ES", [(ms("09:15:30"), 7402.0), (ms("09:15:31"), 7400.0)])
+    r.run("ES", [(ms("09:15:30"), 7011.5), (ms("09:15:31"), 7009.5)])
     assert [t for t, _ in r.got()] == ["09:00:30", "09:15:31"]
 
 
@@ -445,22 +445,22 @@ def test_two_names_at_one_price_are_one_level_with_a_wait(tmp_path):
 
 def test_an_if_then_zone_sat_in_through_its_wait_fires_on_the_next_entry_only(tmp_path):
     """The reviewer's tape: in at 1 s (fires), out 10 ticks and back in at 60 s (held), then deep in the zone till the
-    wait is over. It sent "entered ... (last 7510.00)" at 302 s, price having entered nothing; now it fires when price
+    wait is over. It sent "entered ... (last 7119.50)" at 302 s, price having entered nothing; now it fires when price
     comes back in. A line still touched when its wait is over fires on its next trade there (price is on it)."""
     t0 = ms("09:00:00")
-    r = Rig(tmp_path / "zone", {"ES": "P|7490.50|7519.25|zone"})
+    r = Rig(tmp_path / "zone", {"ES": "P|7100.00|7124.00|zone"})
     r.add("ES", "ifthen", ROWS, every=5)
-    deep = [(t0 + 120_000 + i * 10_000, 7505.0 + i % 3) for i in range(17)]
-    r.run("ES", [(t0 - 1000, 7486.0), (t0 + 1000, 7491.0), (t0 + 30_000, 7488.0), (t0 + 60_000, 7491.0), *deep,
-                 (t0 + 302_000, 7510.0)])
+    deep = [(t0 + 120_000 + i * 10_000, 7114.5 + i % 3) for i in range(17)]
+    r.run("ES", [(t0 - 1000, 7095.5), (t0 + 1000, 7100.5), (t0 + 30_000, 7097.5), (t0 + 60_000, 7100.5), *deep,
+                 (t0 + 302_000, 7119.5)])
     assert [e["ts"] - t0 for e in r.fired] == [1000]
-    r.run("ES", [(t0 + 400_000, 7490.0), (t0 + 401_000, 7491.0)])     # out a tick and back: an entry
+    r.run("ES", [(t0 + 400_000, 7099.5), (t0 + 401_000, 7100.5)])     # out a tick and back: an entry
     assert [e["ts"] - t0 for e in r.fired] == [1000, 401_000]
 
-    line = Rig(tmp_path / "line", {"ES": "L|7495|7495|the line"})
+    line = Rig(tmp_path / "line", {"ES": "L|7104.5|7104.5|the line"})
     line.add("ES", "ifthen", ROWS, every=5)
-    line.run("ES", [(t0 - 1000, 7493.0), (t0 + 1000, 7495.0), (t0 + 30_000, 7497.0), (t0 + 60_000, 7495.0),
-                    (t0 + 299_000, 7495.0), (t0 + 302_000, 7495.0)])
+    line.run("ES", [(t0 - 1000, 7102.5), (t0 + 1000, 7104.5), (t0 + 30_000, 7106.5), (t0 + 60_000, 7104.5),
+                    (t0 + 299_000, 7104.5), (t0 + 302_000, 7104.5)])
     assert [e["ts"] - t0 for e in line.fired] == [1000, 302_000]
 
 
@@ -485,17 +485,17 @@ def test_a_print_stamped_just_before_the_last_fire_is_within_its_wait(tmp_path):
     time: a cross back stamped 5 ms before an Every time price alert fired is within its minute, as before the waits
     (it sent a second alert). A level's wait the same: S1 re-armed and touched on a print stamped before it fired is
     held, not sent. (Stamped further ahead than a minute, a fire holds nothing: the test above.)"""
-    r = _price(tmp_path / "price", price=7500.0, direction="cross")
-    r.run("ES", [(ms("09:00:00"), 7499.0), (ms("09:00:01"), 7501.0), (ms("09:00:01") - 5, 7499.0)])
-    r.run("ES", [(ms("09:00:59"), 7501.0), (ms("09:01:02"), 7499.0)])   # the minute is up: the next cross fires
+    r = _price(tmp_path / "price", price=7109.5, direction="cross")
+    r.run("ES", [(ms("09:00:00"), 7108.5), (ms("09:00:01"), 7110.5), (ms("09:00:01") - 5, 7108.5)])
+    r.run("ES", [(ms("09:00:59"), 7110.5), (ms("09:01:02"), 7108.5)])   # the minute is up: the next cross fires
     assert [e["ts"] for e in r.fired] == [ms("09:00:01"), ms("09:01:02")]
 
     lv = Rig(tmp_path / "level")
     lv.add("ES", "level", {**LEVEL, "levels": ["S1"], "rearm_ticks": 1}, every=5)
-    lv.run("ES", [(ms("09:00:00"), 7491.0), (ms("09:00:01"), 7490.0), (ms("09:00:01") - 3, 7490.25),
-                  (ms("09:00:01") - 2, 7490.0)])                          # out of order: re-armed and back on S1
+    lv.run("ES", [(ms("09:00:00"), 7100.5), (ms("09:00:01"), 7099.5), (ms("09:00:01") - 3, 7099.75),
+                  (ms("09:00:01") - 2, 7099.5)])                          # out of order: re-armed and back on S1
     assert [e["ts"] for e in lv.fired] == [ms("09:00:01")]
-    lv.run("ES", [(ms("09:05:01"), 7490.0)])                            # held: still on S1 when the wait is over
+    lv.run("ES", [(ms("09:05:01"), 7099.5)])                            # held: still on S1 when the wait is over
     assert [e["ts"] for e in lv.fired] == [ms("09:00:01"), ms("09:05:01")]
 
 
@@ -504,15 +504,15 @@ def test_a_moved_alert_stays_afresh_through_a_print_stamped_far_ahead(tmp_path):
     days ahead (a PC clock set wrong for a moment) fires an Every time level alert, whose new wait dropped every wait
     a day older than that print, AFRESH too: the moved alert waited from its old fire again and its first cross at the
     new price sent nothing. Through a restart too (the waits as saved)."""
-    r = _price(tmp_path, every=60, price=7500.0, direction="cross")
-    r.add("ES", "level", {**LEVEL, "levels": ["R2"]})                   # Every time, R2 7550
-    r.run("ES", [(ms("09:00:00"), 7499.0), (ms("09:00:01"), 7501.0)])   # the price alert fires
-    r.store.update_alert(1, params={"price": 7495.0, "direction": "cross", "every_min": 60}, enabled=True)
+    r = _price(tmp_path, every=60, price=7109.5, direction="cross")
+    r.add("ES", "level", {**LEVEL, "levels": ["R2"]})                   # Every time, R2 7159.5
+    r.run("ES", [(ms("09:00:00"), 7108.5), (ms("09:00:01"), 7110.5)])   # the price alert fires
+    r.store.update_alert(1, params={"price": 7104.5, "direction": "cross", "every_min": 60}, enabled=True)
     r.eng.reload()
     ahead = ms("09:00:03") + 2 * 86_400_000
-    r.run("ES", [(ms("09:00:02"), 7545.0), (ahead, 7550.0)])            # R2 fires on the bad print
+    r.run("ES", [(ms("09:00:02"), 7154.5), (ahead, 7159.5)])            # R2 fires on the bad print
     r.eng = r.engine()
-    r.run("ES", [(ms("09:00:04"), 7496.0), (ms("09:00:05"), 7494.0)])   # the moved alert crosses its new price
+    r.run("ES", [(ms("09:00:04"), 7105.5), (ms("09:00:05"), 7103.5)])   # the moved alert crosses its new price
     assert [(e["alert_id"], e["ts"]) for e in r.fired] == [(1, ms("09:00:01")), (2, ahead), (1, ms("09:00:05"))]
 
 
@@ -538,18 +538,18 @@ def test_a_level_re_armed_and_touched_again_in_one_ms_is_held(tmp_path):
     quiet with the one that fired), so price still on S1 when the wait is over fires. Two names at one price touched
     again in that ms still send one alert after it."""
     t = ms("09:00:01")
-    sat = [(t + k * 30_000, 7490.0) for k in range(1, 5)]              # on S1 past the 1-minute wait
+    sat = [(t + k * 30_000, 7099.5) for k in range(1, 5)]              # on S1 past the 1-minute wait
     r = Rig(tmp_path / "one")
     r.add("ES", "level", {**LEVEL, "levels": ["S1"], "rearm_ticks": 1}, every=1)
-    r.run("ES", [(ms("09:00:00"), 7491.0), (t, 7490.0), (t, 7490.25), (t, 7490.0), *sat])
+    r.run("ES", [(ms("09:00:00"), 7100.5), (t, 7099.5), (t, 7099.75), (t, 7099.5), *sat])
     assert [e["ts"] - t for e in r.fired] == [0, 60_000]
 
     two = Rig(tmp_path / "two")
-    two.levels.sets["ES"] = LevelSet("ES", 7490.0, (7530.0,), (7490.0, 7470.0), "2026-11-16")   # P and S1 at 7490
+    two.levels.sets["ES"] = LevelSet("ES", 7099.5, (7139.5,), (7099.5, 7079.5), "2026-11-16")   # P and S1 at 7099.5
     two.add("ES", "level", {**LEVEL, "rearm_ticks": 1}, every=1)
-    two.run("ES", [(ms("09:00:00"), 7491.0), (t, 7490.0), (t, 7490.25), (t, 7490.0), *sat])
+    two.run("ES", [(ms("09:00:00"), 7100.5), (t, 7099.5), (t, 7099.75), (t, 7099.5), *sat])
     assert [(e["ts"] - t, e["message"].split(" (last")[0]) for e in two.fired] == [
-        (0, "ES touched P 7490.00"), (60_000, "ES touched P 7490.00")]
+        (0, "ES touched P 7099.50"), (60_000, "ES touched P 7099.50")]
 
 
 def test_a_roll_starts_the_waits_afresh(tmp_path):
@@ -557,20 +557,20 @@ def test_a_roll_starts_the_waits_afresh(tmp_path):
     another place. S1, an If/Then line and a price alert, each once an hour, fire on the old contract; the new one
     trades 50 points up, then falls through all three within the hour: each fires (their waits held them back,
     through a restart too). A price alert moved before the roll stays afresh. Every time keeps its minute, as before."""
-    r = Rig(tmp_path, {"ES": "L|7470|7470|the line"})
-    r.add("ES", "level", {**LEVEL, "levels": ["S1"]}, every=60)        # 1: S1 7490
-    r.add("ES", "ifthen", ROWS, every=60)                               # 2: the line at 7470
-    r.add("ES", "price", {"price": 7500.0, "direction": "cross"}, every=60)   # 3
-    r.add("ES", "price", {"price": 7520.0, "direction": "cross"}, every=60)   # 4: moved to 7480 after it fires
-    r.run("ES", [(ms("09:00:00"), 7525.0), (ms("09:00:01"), 7515.0), (ms("09:00:02"), 7499.0),
-                 (ms("09:00:03"), 7490.0), (ms("09:00:04"), 7470.0)])
+    r = Rig(tmp_path, {"ES": "L|7079.5|7079.5|the line"})
+    r.add("ES", "level", {**LEVEL, "levels": ["S1"]}, every=60)        # 1: S1 7099.5
+    r.add("ES", "ifthen", ROWS, every=60)                               # 2: the line at 7079.5
+    r.add("ES", "price", {"price": 7109.5, "direction": "cross"}, every=60)   # 3
+    r.add("ES", "price", {"price": 7129.5, "direction": "cross"}, every=60)   # 4: moved to 7089.5 after it fires
+    r.run("ES", [(ms("09:00:00"), 7134.5), (ms("09:00:01"), 7124.5), (ms("09:00:02"), 7108.5),
+                 (ms("09:00:03"), 7099.5), (ms("09:00:04"), 7079.5)])
     assert [e["alert_id"] for e in r.fired] == [4, 3, 1, 2]
-    r.store.update_alert(4, params={"price": 7480.0, "direction": "cross", "every_min": 60}, enabled=True)
+    r.store.update_alert(4, params={"price": 7089.5, "direction": "cross", "every_min": 60}, enabled=True)
     r.eng.reload()
     r.eng.rolled("ES")
     r.eng = r.engine()
-    r.run("ES", [(ms("09:10:00"), 7540.0), (ms("09:20:00"), 7499.0), (ms("09:20:01"), 7490.0),
-                 (ms("09:20:02"), 7479.0), (ms("09:20:03"), 7470.0)])
+    r.run("ES", [(ms("09:10:00"), 7149.5), (ms("09:20:00"), 7108.5), (ms("09:20:01"), 7099.5),
+                 (ms("09:20:02"), 7088.5), (ms("09:20:03"), 7079.5)])
     assert [(e["alert_id"], e["ts"]) for e in r.fired[4:]] == [
         (3, ms("09:20:00")), (1, ms("09:20:01")), (4, ms("09:20:02")), (2, ms("09:20:03"))]
 
@@ -587,9 +587,9 @@ def test_waits_saved_with_a_nested_key_are_left_out(tmp_path):
     store = Store(tmp_path / "chart.db")
     store.add_alert("ES", "study", {"study": "vwap", "band": 0, "tolerance_ticks": 0, "rearm_ticks": 8}, True, "")
     store.set_setting(WAITS, [[[1, [2, 3]], 5], [[1, {"a": 1}], 6], [[1, "level", True], 7], [[1, "level", None], 8],
-                              [[1, "study"], 9], [[1, "ifthen", 7470.0, 7470.0, 0], 10]])
+                              [[1, "study"], 9], [[1, "ifthen", 7079.5, 7079.5, 0], 10]])
     eng = AlertEngine(store, {"ES": ES}, None, lambda e: None)
-    assert eng.waits == {(1, "study"): 9, (1, "ifthen", 7470.0, 7470.0, 0): 10}
+    assert eng.waits == {(1, "study"): 9, (1, "ifthen", 7079.5, 7079.5, 0): 10}
 
 
 # ---- the API ----------------------------------------------------------------------------------------------------------

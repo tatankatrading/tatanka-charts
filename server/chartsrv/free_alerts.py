@@ -1,9 +1,10 @@
 """Price alerts on a symbol with no live chart here: a stock, an ETF, an index, an economic series or a formula of
-symbols (params "free": True). No trades come for them, so each is checked on its quotes, as the watchlist shows them:
-a formula worked out from its parts' last quotes (a live future's part from its last trade), through the same
-AlertEngine as the futures' alerts, apart from their trades (AlertEngine.on_tick's free). Their symbols are quoted while
-such an alert is on (Market._watch_set). Each is checked at the time its value arrives (a series' quote carries its
-observation's date, days or weeks old)."""
+symbols (params "free": True); and on an index's chart, alerts on the "ES levels on SPX" lines (kind "lvidx",
+index_levels.py), checked on the index's quotes the same way. No trades come for them, so each is checked on its quotes,
+as the watchlist shows them: a formula worked out from its parts' last quotes (a live future's part from its last
+trade), through the same AlertEngine as the futures' alerts, apart from their trades (AlertEngine.on_tick's free). Their
+symbols are quoted while such an alert is on (Market._watch_set). Each is checked at the time its value arrives (a
+series' quote carries its observation's date, days or weeks old)."""
 import math
 import re
 
@@ -67,7 +68,7 @@ class FreeAlerts:
         first value is where its crossings are looked for from, never one from before it went off."""
         fns, keys, fresh = {}, {}, set()
         for a in list(self.m.alerts.alerts.values()):
-            if not a.enabled or a.kind != "price" or not a.params.get("free") or self.shadowed(a):
+            if not a.enabled or a.kind not in ("price", "lvidx") or not a.params.get("free") or self.shadowed(a):
                 continue
             if a.id in restarted:
                 fresh.add(a.symbol)

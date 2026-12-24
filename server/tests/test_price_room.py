@@ -18,6 +18,7 @@ let mode = 0, vis = { from: 0, to: 99 };
 const S = { bars: [] };
 const chart = { timeScale: () => ({ getVisibleLogicalRange: () => vis }),
                 priceScale: () => ({ options: () => ({ mode, scaleMargins: { top: 0.2, bottom: 0.1 } }) }) };
+const candles = { priceScale: () => chart.priceScale() };   // (the price pane's own)
 /*FN*/
 // where the last price lands on the pane, 0 the bottom, 1 the top, with the scale's margins
 const at = (r, p) => {

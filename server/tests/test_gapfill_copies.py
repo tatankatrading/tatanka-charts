@@ -15,7 +15,7 @@ from datetime import datetime
 import pytest
 
 from chartsrv.feeds.ninjatrader import NinjaTraderFeed
-from chartsrv.gapfill import COPY_KINDS, COPY_RUN, EARLY_MS, copies
+from chartsrv.gapfill import COPY_KINDS, COPY_RUN, EARLY_MS, TRIM, copies
 from chartsrv.models import Bar, Tick
 from chartsrv.sessions import CT
 
@@ -73,11 +73,15 @@ def deliver(catchup, order):
     return catchup[::-1]
 
 
-def run(m, f, trades, catchup, order, answered=True, live_after=20, moved=0, marks=True):
+def run(m, f, trades, catchup, order, answered=True, live_after=20, moved=0, marks=True, trim=None):
     """The add-on's lines for this tape: hello, the catch-up (T lines stamped as they come, START on; the add-on marks
     those older than the first one's second), live trades as the history downloads, the history (X lines up to that
     second, then Z; or an error), live trades after. `moved`: minutes the live feed moves on before the Z. Returns
-    what should be stored, (ms, price, size, side) each, and the trades sent both ways."""
+    what should be stored, (ms, price, size, side) each, and the trades sent both ways that are kept once: all of them
+    but the run's outermost TRIM at each end (in the order sent), which stay twice (the history's with no side, the live
+    one as stamped), the live check's marked ones as fix_catchup's unmarked ones. `trim`: that many ends instead (0:
+    every one kept once, as fix_catchup leaves catch-up rows)."""
+    trim = TRIM if trim is None else trim
     m.gapfill.requests(START - 1000, live=True, minutes=True, contracts=True)
     sent = deliver(catchup, order)
     first_live = sent[0][0] // 1000 * 1000   # the add-on's firstLive: history stops at its second
@@ -107,16 +111,19 @@ def run(m, f, trades, catchup, order, answered=True, live_after=20, moved=0, mar
         f._line(m, f"T|ES|{t + 20}|{px}|{size}|{side}\n".encode())
     m.flush_for_read()
     both = [x for x in sent if x[0] < first_live] if answered else []
+    twice = set(x[:3] for x in both[:trim] + both[len(both) - trim:]) if len(both) >= COPY_RUN else set()
     hist_ts = {x[0] for x in history} if answered else set()
     for t, px, size, side in trades:
         if t in hist_ts and (t, px, size) not in stamped:
             expect.append((t, px, size, 0))                          # the history's only: no side
+        elif (t, px, size) in twice:                                 # a run's end: both copies stay
+            expect += [(t, px, size, 0), (stamped[(t, px, size)], px, size, side)]
         elif t in hist_ts:
             expect.append((t, px, size, side))                       # both: kept once, at its time, the live side
         elif (t, px, size) in stamped:
             expect.append((stamped[(t, px, size)], px, size, side))  # sent live only: as the add-on stamped it
     expect += [(t + 20, px, size, side) for t, px, size, side in live]
-    return expect, both
+    return expect, [x for x in both if x[:3] not in twice]
 
 
 def stored(m):
@@ -173,7 +180,7 @@ def test_the_burst_spread_over_a_minute_moves_back_into_its_minutes(tmp_path, mo
     bars = {r[0]: r[1] for r in m.store.db.execute("SELECT t, v FROM bars_1m WHERE symbol='ES'")}
     for k in (ms(10, 18), ms(10, 19)):
         assert bars[k] == sum(x[2] for x in trades if x[0] // MIN * MIN == k)
-    assert {x[0] // MIN * MIN for x in both} == {ms(10, 18), ms(10, 19), ms(10, 20)}
+    assert {ms(10, 18), ms(10, 19)} <= {x[0] // MIN * MIN for x in both} <= {ms(10, 18), ms(10, 19), ms(10, 20)}
     assert stored(m) == sorted(expect)
 
 
@@ -195,12 +202,16 @@ def test_the_live_minute_holds_the_historys_trades_in_memory_and_after_the_feed_
     assert len(hist) == 5 and tuple(bar) == (hist[0][1], sum(x[2] for x in expect if x[0] // MIN * MIN == ms(10, 20)))
 
 
-def test_add_on_22_compares_nothing(tmp_path, monkeypatch):
-    """No 7th field: nothing compared, as before r23: the catch-up's trades are stored twice."""
+@pytest.mark.parametrize("version", [22, 23, 24])
+def test_an_unmarked_catch_up_stays_twice(tmp_path, monkeypatch, version):
+    """No 7th field (add-on 22; add-on 23 and 24 send the lines they queued before the V line without it): nothing
+    tells its trades from real ones (a busy market prints the same again milliseconds apart), so nothing is compared
+    and the catch-up is stored twice, as on main (fix_catchup mends it)."""
     m = market(tmp_path, monkeypatch)
-    trades, catchup = tape(random.Random(22), START - 1000, 120, 70_000)
-    expect, both = run(m, feed(22), trades, catchup, "newest", marks=False)
-    assert len(stored(m)) == len(expect) + len(both) and m.gapfill.health()["ES"].get("copies", 0) == 0
+    trades, catchup = tape(random.Random(version), START - 1000, 120, 70_000)
+    expect, both = run(m, feed(version), trades, catchup, "newest", marks=False)
+    assert len(both) >= COPY_RUN and len(stored(m)) == len(expect) + len(both)
+    assert m.gapfill.health()["ES"].get("copies", 0) == 0
 
 
 def test_a_run_shorter_than_copy_run_is_stored_twice(tmp_path, monkeypatch):
@@ -302,15 +313,6 @@ def test_trades_of_one_ms_keep_the_exchanges_order(tmp_path, monkeypatch, order,
         assert (b.o, b.h, b.l, b.c, b.v, b.bv, b.sv, b.n) == bars[b.t]
 
 
-def test_unmarked_trades_from_add_on_23_are_stored_twice(tmp_path, monkeypatch):
-    """Add-on 23 sends a trade unmarked while its connection's server hasn't said its version (a line queued before
-    the V line, then sent as the queue drains): nothing to compare, stored twice, as from add-on 22."""
-    m = market(tmp_path, monkeypatch)
-    trades, catchup = tape(random.Random(23), START - 1000, 120, 70_000)
-    expect, both = run(m, feed(23), trades, catchup, "newest", marks=False)
-    assert both and len(stored(m)) == len(expect) + len(both) and m.gapfill.health()["ES"].get("copies", 0) == 0
-
-
 @pytest.mark.parametrize("order", ["last", "newest"])
 def test_a_history_answered_as_1_minute_bars_counts_the_catch_up_twice(tmp_path, monkeypatch, order):
     """The add-on answers with 1-minute bars (Y lines) for a stretch over 3 days, or when the trades come back empty (no
@@ -327,7 +329,8 @@ def test_a_history_answered_as_1_minute_bars_counts_the_catch_up_twice(tmp_path,
     for k, (t, px, size, side) in enumerate(sent):
         f._line(m, f"T|ES|{START + k * 5}|{px}|{size}|{side}{f'|{t}' if t < first_live else ''}\n".encode())
     marked = [x for x in sent if x[0] < first_live]
-    assert len(marked) >= COPY_RUN and len(m.gapfill.windows["ES"].early) == len(marked)   # kept to compare...
+    burst = m.gapfill.bursts["ES"].trades
+    assert len(marked) >= COPY_RUN and len(burst) == len(sent) and sum(at is not None for _, at, _ in burst) == len(marked)   # kept...
     whole = {}   # the history's 1-minute bars: the whole minutes after the stored data's, up to the first's second
     for t, px, size, side in trades:
         if t < first_live and (k := t // MIN * MIN) > STORED[0] and k + MIN <= first_live:
@@ -370,14 +373,16 @@ def test_a_catch_up_longer_than_tail_keeps_its_older_copies_twice(tmp_path, monk
         assert (t, px, size, 0) in rows and (px, size, side) in stamps
 
 
-def test_catch_up_trades_from_before_the_stored_data_ends_are_stored_twice(tmp_path, monkeypatch):
+def test_catch_up_trades_from_before_the_stored_data_ends_are_kept_once_as_stored(tmp_path, monkeypatch):
     """The gap's history starts where the stored data ends: catch-up trades from before then (stored already, sent
-    live again) are never in it, so never compared: stored twice. The ones after are kept once."""
+    live again) are never in it. Before 25 they were stored twice; now the burst is compared with the rows stored
+    before the gap too (any side, BEFORE_MS): the stored copy stays as it was, the live one goes; the ones after are kept
+    once at the history's time, in one run across both."""
     m = market(tmp_path, monkeypatch)
     f = feed()
     _, cat = tape(random.Random(4), START - 1000, 140, 70_000)
-    old = cat[:20]   # stored before (the add-on sent them until NinjaTrader closed)
-    m.store.write([Tick("ES", *x) for x in old], [])
+    old = cat[:20]   # stored before (the add-on sent them until NinjaTrader closed), and their bars
+    m.store.write([Tick("ES", *x) for x in old], [("ES", Bar(k, *v)) for k, v in bars_of(old).items()])
     m.gapfill.requests(START - 1000, live=True, minutes=True, contracts=True)
     assert m.gapfill.windows["ES"].start == old[-1][0]
     sent = cat[::-1]
@@ -389,11 +394,16 @@ def test_catch_up_trades_from_before_the_stored_data_ends_are_stored_twice(tmp_p
         f._line(m, f"X|ES|{t}|{px}|{size}\n".encode())
     f._line(m, f"Z|ES|ticks|{len(hist)}|ok\n".encode())
     m.flush_for_read()
-    assert m.gapfill.health()["ES"]["copies"] == len(hist) > 100
+    paired = [x for x in sent if x in hist or x in old]   # one run, newest first: its outermost TRIM at each end twice
+    twice = {x[0] for x in paired[:TRIM] + paired[-TRIM:]}
+    assert m.gapfill.health()["ES"]["copies"] == len(hist) + len(old) - len(twice) and len(hist) > 100
     rows = stored(m)
-    assert len(rows) == 1 + len(cat) + len(old)
-    for t, px, size, side in old:   # at its time, and again as the add-on stamped it
-        assert (t, px, size, side) in rows and sum(r[1:] == (px, size, side) and r[0] >= START for r in rows) >= 1
+    side = {x[:3]: x[3] for x in cat}
+    stamp = {t: START + k * 5 for k, (t, *_) in enumerate(sent)}
+    live_only = [(stamp[t], px, size, sd) for t, px, size, sd in sent if t >= first_live or t in twice]
+    hist_rows = [(t, px, size, 0 if t in twice else side[(t, px, size)]) for t, px, size, _ in hist]
+    assert rows == sorted([STORED] + old + hist_rows + live_only)
+    check_bars(m, rows)
 
 
 def test_a_reconnect_before_the_historys_answer_compares_nothing(tmp_path, monkeypatch):
@@ -408,9 +418,9 @@ def test_a_reconnect_before_the_historys_answer_compares_nothing(tmp_path, monke
     first_live = sent[0][0] // 1000 * 1000
     for k, (t, px, size, side) in enumerate(sent):
         f._line(m, f"T|ES|{START + k * 5}|{px}|{size}|{side}{f'|{t}' if t < first_live else ''}\n".encode())
-    assert len(m.gapfill.windows["ES"].early) > 100
+    assert len(m.gapfill.bursts["ES"].trades) > 100
     m.gapfill.requests(START + 2000, live=True, minutes=True, contracts=True)   # the hello again
-    assert not m.gapfill.windows["ES"].early and m.gapfill.windows["ES"].start >= START
+    assert not m.gapfill.bursts["ES"].trades and m.gapfill.windows["ES"].start >= START
     f._line(m, b"Z|ES|ticks|0|ok\n")   # the new gap at the end: nothing in it
     gap = m.gapfill.next("ES")   # then the hole
     assert gap and gap.startswith("GAP|ES|") and m.gapfill.windows["ES"].hole
@@ -455,21 +465,56 @@ def test_a_reconnect_before_the_historys_answer_with_a_short_stretch_asks_nothin
     assert len(missing) > 200 and len(stored(m)) == 1 + len(catchup)   # the catch-up once; the stretch's others never
 
 
-def test_marked_trades_after_early_ms_or_after_the_answer_are_not_compared(tmp_path, monkeypatch):
-    """Only those of the first EARLY_MS after the first live trade are kept to compare; one after the history's Z finds
-    no gap left to compare with: both stored twice."""
+def test_the_burst_is_the_first_early_ms_and_what_comes_after_the_answer_is_compared_once_it_is_over(tmp_path,
+                                                                                                   monkeypatch):
+    """The burst is every live trade of the EARLY_MS after the first one (by the add-on's stamps); one sent later ends
+    it. Those that come after the history's Z are compared once it is over (a later trade, or the add-on's heartbeat
+    past it): a catch-up raised partly after the Z is kept once too (before 25 those were stored twice)."""
+    m = market(tmp_path, monkeypatch)
+    f = feed()
+    trades, catchup = tape(random.Random("after-z"), START - 1000, 120, 70_000)
+    m.gapfill.requests(START - 1000, live=True, minutes=True, contracts=True)
+    sent = catchup[::-1]
+    first_live = sent[0][0] // 1000 * 1000
+    line = lambda k, t, px, size, side: f"T|ES|{START + k * 5}|{px}|{size}|{side}{f'|{t}' if t < first_live else ''}\n"  # noqa: E731
+    for k, x in enumerate(sent[:30]):   # 30 before the Z: under COPY_RUN, paired with nothing then
+        f._line(m, line(k, *x).encode())
+    hist = [x for x in trades if STORED[0] < x[0] < first_live]
+    for t, px, size, _ in hist:
+        f._line(m, f"X|ES|{t}|{px}|{size}\n".encode())
+    f._line(m, f"Z|ES|ticks|{len(hist)}|ok\n".encode())
+    b = m.gapfill.bursts["ES"]
+    assert b.answered and not b.paired and m.gapfill.health()["ES"]["copies"] == 0
+    for k, x in enumerate(sent[30:], 30):   # the rest after it, still in the burst's 30 s
+        f._line(m, line(k, *x).encode())
+    assert len(b.trades) == len(sent) and "ES" in m.gapfill.bursts
+    f._line(m, f"H|{START + EARLY_MS - 1}\n".encode())   # not over yet
+    assert "ES" in m.gapfill.bursts
+    f._line(m, f"H|{START + EARLY_MS}\n".encode())       # over: compared, all of it
+    assert "ES" not in m.gapfill.bursts and f.stats["bad_lines"] == 0
+    m.flush_for_read()
+    both = [x for x in sent if x[0] < first_live]
+    rows = stored(m)
+    kept = len(both) - 2 * TRIM   # (one run: its outermost TRIM at each end stay twice)
+    assert len(rows) == 1 + len(hist) + len(sent) - kept and m.gapfill.health()["ES"]["copies"] == kept
+    check_bars(m, rows)
+    f._line(m, f"T|ES|{START + EARLY_MS + 10}|7000.5|1|1|{START - 3000}\n".encode())   # no burst now: nothing kept
+    assert "ES" not in m.gapfill.bursts
+
+
+def test_a_trade_sent_early_ms_after_the_first_ends_the_burst(tmp_path, monkeypatch):
     m = market(tmp_path, monkeypatch)
     f = feed()
     m.gapfill.requests(START - 1000, live=True)
     f._line(m, f"T|ES|{START}|7001.0|1|1\n".encode())
-    for k in range(60):   # 30 s on: not kept
-        f._line(m, f"T|ES|{START + EARLY_MS + k}|{7000 + k % 9 * 0.25}|{1 + k % 4}|1|{START - 3000 + k}\n".encode())
-    assert m.gapfill.windows["ES"].early == []
     f._line(m, f"T|ES|{START + 10}|7000.5|1|1|{START - 3000}\n".encode())
-    assert len(m.gapfill.windows["ES"].early) == 1
-    f._line(m, b"Z|ES|ticks|0|ok\n")
-    f._line(m, f"T|ES|{START + 20}|7000.5|1|1|{START - 3000}\n".encode())   # after the answer: no window
-    assert "ES" not in m.gapfill.windows and f.stats["bad_lines"] == 0
+    b = m.gapfill.bursts["ES"]
+    assert [at for _, at, _ in b.trades] == [None, START - 3000] and not b.over
+    for k in range(60):   # 30 s on: not kept, and it is over
+        f._line(m, f"T|ES|{START + EARLY_MS + k}|{7000 + k % 9 * 0.25}|{1 + k % 4}|1|{START - 3000 + k}\n".encode())
+    assert len(b.trades) == 2 and b.over
+    f._line(m, b"Z|ES|ticks|0|ok\n")   # its Z: compared (two trades: nothing), and gone
+    assert "ES" not in m.gapfill.bursts and "ES" not in m.gapfill.windows and f.stats["bad_lines"] == 0
 
 
 @pytest.mark.parametrize("start", [(16, 5), (16, 45)], ids=["before-16:30", "from-16:30"])
@@ -507,17 +552,19 @@ def test_a_catch_up_raised_in_the_break(tmp_path, monkeypatch, order, start):
     f._line(m, f"Z|ES|ticks|{len(history)}|ok\n".encode())
     m.flush_for_read()
     both = [x for x in sent if x[0] < first_live]
-    assert bool(both) == (order != "oldest") and m.gapfill.health()["ES"].get("copies", 0) == len(both)
+    twice = {x[0] for x in both[:TRIM] + both[-TRIM:]} if both else set()   # (one run: its ends stay twice)
+    assert bool(both) == (order != "oldest") and m.gapfill.health()["ES"].get("copies", 0) == len(both) - len(twice)
     hist_ts = {x[0] for x in history}
-    expect = [stored0] + [(t, px, size, side if t in stamped else 0) if t in hist_ts else (stamped[t], px, size, side)
-                          for t, px, size, side in trades]
+    expect = [stored0] + [(t, px, size, side if t in stamped and t not in twice else 0) if t in hist_ts
+                          else (stamped[t], px, size, side) for t, px, size, side in trades]
+    expect += [(stamped[t], px, size, side) for t, px, size, side in trades if t in twice]
     rows = [tuple(r) for r in m.store.db.execute("SELECT ts, price, size, side FROM ticks WHERE symbol='ES' "
                                                   "ORDER BY ts, rowid")]
     assert sorted(rows) == sorted(expect)
     moved = snap(rx0)
     assert (moved < ms(16, 0)) == (start < (16, 30))   # back into the closing session, or on to the next open
     later = [r for r in rows if r[0] >= ms(16, 0)]   # in the next session: only those sent live alone
-    assert len(later) == (0 if moved < ms(16, 0) else len(sent) - len(both))
+    assert len(later) == (0 if moved < ms(16, 0) else len(sent) - len(both) + len(twice))
     bars = {r[0]: tuple(r[1:]) for r in m.store.db.execute("SELECT t,o,h,l,c,v,bv,sv,n FROM bars_1m WHERE symbol='ES'")}
     assert bars == in_order(rows)
     for b in m.m1["ES"].bars:
@@ -585,7 +632,7 @@ def test_plugin_trades_are_never_collected(tmp_path, monkeypatch):
     assert plugin.trade(m, "ES", START + 100, 7001.25, 2, 1)
     tk = m.last_tick["ES"]
     m.gapfill.early("ES", tk, START - 2000)   # even if asked
-    assert m.gapfill.windows["ES"].early == [] and m.gapfill.windows["ES"].cutoff == START + 100
+    assert "ES" not in m.gapfill.bursts and m.gapfill.windows["ES"].cutoff == START + 100
 
 
 def test_holes_older_history_and_the_amts_windows_compare_nothing(tmp_path, monkeypatch):
@@ -597,13 +644,13 @@ def test_holes_older_history_and_the_amts_windows_compare_nothing(tmp_path, monk
         w = m.gapfill.windows["ES"]
         w.older, w.collect = older, collect
         m.gapfill.early("ES", tk, START - 1)
-        assert w.early == [] and not w.edge
+        assert "ES" not in m.gapfill.bursts and not w.edge
     del m.gapfill.windows["ES"]
     m.gapfill.open("ES", START - 1000)
     m.gapfill.live("ES", START)
     assert m.gapfill.windows["ES"].edge
     m.gapfill.early("ES", tk, START - 1)
-    assert len(m.gapfill.windows["ES"].early) == 1
+    assert len(m.gapfill.bursts["ES"].trades) == 1
 
 
 def test_quiet_and_unrelated_tapes_pair_nothing(tmp_path, monkeypatch):

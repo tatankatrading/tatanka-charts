@@ -10,11 +10,18 @@ line:  the same for a drawn line, ray or trend line (drawings.line_price), whose
        as the chart its alert was switched on from lays the line out: drawings.LAYOUT).
 ind:   an indicator series crossing, or above or below, a value or another series (ind_alerts), on bar close or
        intrabar once a bar.
-study: fires when price trades within `tolerance_ticks` of a study level (session or RTH VWAP and its sigma
-       bands, a session profile's POC, VAH or VAL), re-armed like level alerts. The level comes from `studies`.
+study: fires when price trades within `tolerance_ticks` of a study level (a session, RTH, weekly, monthly, quarterly or
+       yearly VWAP or one of its bands, standard deviations or percent of the VWAP, as the chart copy sets them; a
+       session profile's POC, VAH or VAL), re-armed like level alerts. The level comes from `studies`.
 level: fires when price trades within `tolerance_ticks` of one of the symbol's daily levels (levels.py: the Daily
        levels study's). Each level then stays quiet until price moves `rearm_ticks` beyond that band, so chop around a
        level fires once, not on every print. New levels (reset_levels) keep the state of each one still at its price.
+lvidx: on an index (SPX, NDX; params.free, checked on its quotes as a free price alert), the "ES levels on SPX" study's
+       lines (params.future: ES on SPX, NQ on NDX): each of the future's daily levels minus the day's basis, the lines
+       the chart draws for the latest day (index_levels.AlertLines), the provisional ones before 08:31 CT unless
+       params.prov is False. Each line fires on a touch within `tolerance_ticks` and re-arms as a level alert's, its
+       ticks the future's (0.25 points); a line that moves (the 08:31 basis, a new day, new levels) takes a first look,
+       so one that lands on price never fires for that.
 ifthen: the symbol's If/Then plan (the block pasted on the Plan tab, ifthen.py), each row by itself: a line (one price,
        or a band open at one end) fires on a touch within `tolerance_ticks`, as a level; a zone (a bottom and a top)
        fires when price comes into it from outside. Each re-arms once price is `rearm_ticks` outside it. params.rows:
@@ -22,6 +29,9 @@ ifthen: the symbol's If/Then plan (the block pasted on the Plan tab, ifthen.py),
        block is read from the store once and kept (ifthen_changed: a new paste). A row a new paste keeps (its LO and
        HI as written) keeps its state, so a resave never re-arms one that just fired; a new row takes a first look at
        price, as at a start, so levels moved under price never fire.
+flow:  order flow (flow_alerts.py, rules in flow.py): a big trade, a stacked imbalance, price back in a stacked zone, a
+       bar's delta, cumulative delta, its divergence, the volume for the time of day. It looks at every trade itself
+       (Market.on_tick) and fires through flow_fire, so its trigger, waits and log are the ones here.
 
 How often, any kind: Only once (repeat False: it switches itself off when it fires), Every time (repeat), or Once every
 N minutes (repeat, and params.every_min N, 1 to 1440). Price and line alerts take N in place of Every time's minute,
@@ -87,6 +97,12 @@ def core_params(params: dict) -> dict:
     return {k: v for k, v in params.items() if k not in STEADY_PARAMS}
 
 
+def _watched(a: "Alert") -> dict:
+    """What an alert watches: its core_params, an order flow alert's without its expiry (its run goes on through a new one)."""
+    p = core_params(a.params)
+    return {k: v for k, v in p.items() if k != "expires"} if a.kind == "flow" else p
+
+
 @dataclass
 class Alert:
     id: int
@@ -122,6 +138,11 @@ class AlertEngine:
         self.indicators: Callable[[Alert, Tick], str | None] | None = None    # indicator alerts (ind_alerts.check)
         self.on_change: Callable[[], None] | None = None   # an alert switched itself off (expired)
         self.ifthen_plans: dict[str, list[tuple]] | None = None   # symbol -> its If/Then rows (ifthen.alert_rows)
+        # "ES levels on SPX" alerts: (future, provisional lines taken) -> the latest day's lines and basis, or None
+        # (index_levels.AlertLines.lines); and the tick their distances count in (the future's)
+        self.index_lines: Callable[[str, bool], dict | None] | None = None
+        self.index_tick: Callable[[str], float] = lambda fut: 0.25
+        self.ix_at: dict[tuple, float] = {}   # an lvidx line's state key -> the level it was armed at (moved: a first look)
         self.ifthen_watch: dict[int, tuple] = {}   # alert id -> (plan rows, params, its bands): worked out once per plan
         self.live: set[str] = set()        # symbols whose last_px is a live trade's (not the stored one a start seeds)
         # level, study and If/Then alerts: when each level (alert id, "level", its price on the tick grid), study
@@ -142,8 +163,9 @@ class AlertEngine:
         # turned back on or edited, an alert starts afresh with a first look: nothing kept from while it was off (how
         # often it fires and how far it re-arms are no new condition: changed alone, it carries on as it was)
         steady = {i for i, a in self.alerts.items()
-                  if a.enabled and i in old and old[i].enabled and core_params(old[i].params) == core_params(a.params)}
+                  if a.enabled and i in old and old[i].enabled and _watched(old[i]) == _watched(a)}
         self.armed = {k: v for k, v in self.armed.items() if k[0] in steady}
+        self.ix_at = {k: v for k, v in self.ix_at.items() if k[0] in steady}
         self.study_session = {k: v for k, v in self.study_session.items() if k in steady}
         self.seen &= steady
         self.at_price &= steady
@@ -152,7 +174,7 @@ class AlertEngine:
         # back on is new as a whole. A level's or row's wait (by its price) holds through an edit, as none moved. A
         # start's alerts are new to it, not edited: their waits come as saved
         afresh = {i for i in started
-                  if i in old and (not old[i].enabled or self.alerts[i].kind in ("price", "line", "ind"))}
+                  if i in old and (not old[i].enabled or self.alerts[i].kind in ("price", "line", "ind", "flow"))}
         self.waits = {k: v for k, v in self.waits.items() if k[0] in self.alerts}
         self._afresh(afresh)
         return started
@@ -209,6 +231,7 @@ class AlertEngine:
             self.live.discard(symbol)
         ids = {i for i, a in self.alerts.items() if a.symbol == symbol and bool(a.params.get("free")) == free}
         self.armed = {k: v for k, v in self.armed.items() if k[0] not in ids}
+        self.ix_at = {k: v for k, v in self.ix_at.items() if k[0] not in ids}
         self.study_session = {k: v for k, v in self.study_session.items() if k not in ids}
         self.seen -= ids
         self.at_price -= ids
@@ -250,6 +273,8 @@ class AlertEngine:
                     self._check_study(a, prev, tk)
                 elif a.kind == "ifthen":
                     self._check_ifthen(a, prev, tk)
+                elif a.kind == "lvidx":
+                    self._check_lvidx(a, prev, tk)
                 elif a.kind == "ind" and self.indicators:
                     msg = self.indicators(a, tk)
                     if msg and not self._ind_waits(a, tk):
@@ -267,6 +292,25 @@ class AlertEngine:
         """An indicator alert's Once every N minutes: a bar's crossing within N minutes of its last fire sends nothing
         (its bar counts as fired all the same, so it is not sent later in that bar either)."""
         return self._cooling(a, tk.ts, every_ms(a))
+
+    def flow_waits(self, a: Alert, ts: int, wait: tuple | None = None, least: int = 0) -> bool:
+        """Whether an order flow alert's Once every N minutes holds back a hit at ts: from its last fire, or a zone's from
+        that zone's own (`wait`). Without one, `least` ms from its last fire do (flow_alerts.least)."""
+        w = every_ms(a) or least
+        if wait is None:
+            return self._cooling(a, ts, w)
+        t = self.waits.get(wait)
+        return bool(w) and t is not None and within(ts, t, w)
+
+    def flow_fire(self, a: Alert, ts: int, px: float, msg: str, hits: "list[dict]", waits: "list[tuple]" = ()) -> dict | None:
+        """An order flow alert fires (flow_alerts._send), at ts with the symbol's last price; `hits` go to the pages with it,
+        `waits`: the zones whose waits start. Its event, or None: it is off or has expired."""
+        exp = a.params.get("expires")
+        if not a.enabled or (exp and ts >= exp):
+            return None
+        for key in waits:
+            self._waited(key, ts)
+        return self._fire(a, Tick(a.symbol, ts, px, 0, 0), msg, {"flow": hits})
 
     def _hit(self, a: Alert, key: tuple, wait: tuple, prev: float | None, px: float, lo: float, hi: float, eps: float,
              ts: int, zone: bool = False) -> bool:
@@ -473,6 +517,35 @@ class AlertEngine:
             elif dist >= tol + rearm - eps:   # re-arm measured from the band edge
                 self.armed[key] = True
 
+    def _check_lvidx(self, a: Alert, prev: float | None, tk: Tick):
+        """An index's quote against the future's converted lines (ES levels on SPX), each line as a level alert's."""
+        fut = a.params.get("future")
+        got = self.index_lines(fut, a.params.get("prov", True) is not False) if self.index_lines else None
+        if not got:
+            return
+        tick = self.index_tick(fut)
+        tol = a.params.get("tolerance_ticks", 0) * tick
+        rearm = a.params.get("rearm_ticks", 8) * tick
+        eps = 0.001   # the lines are to the cent
+        px = tk.price
+        for name, level, lvl in got["lines"]:
+            key = (a.id, f"lvidx:{name}")
+            dist = abs(px - lvl)
+            armed = self.armed.get(key)
+            if armed is None or abs(self.ix_at.get(key, lvl + 1) - lvl) > eps:   # first look, or the line moved
+                self.ix_at[key] = lvl
+                self.armed[key] = dist > tol + eps
+                continue
+            if armed:
+                wait = (a.id, "lvidx", round(lvl * 100))   # by its price, as a level's
+                if self._hit(a, key, wait, prev, px, lvl - tol, lvl + tol, eps, tk.ts):
+                    basis = f"{'provisional basis' if got['kind'] == 'provisional' else 'basis'} {got['basis']:.2f}"
+                    self._fire(a, tk, f"{a.symbol} touched {name} {self._fmt(a, lvl)} ({fut} {level:.2f}, {basis})")
+                    if not a.enabled:
+                        return
+            elif dist >= tol + rearm - eps:   # re-arm measured from the band edge
+                self.armed[key] = True
+
     # ---- If/Then plan alerts -----------------------------------------------------------------------------------
     def ifthen_rows(self, symbol: str) -> "list[tuple]":   # (quoted: list is the method above here)
         """The symbol's If/Then rows as stored, read once (every symbol's at once) and kept until a new paste."""
@@ -590,7 +663,7 @@ class AlertEngine:
         inst = None if a.params.get("free") else self.instruments.get(a.symbol)
         return inst.fmt(price) if inst else free_fmt(price)   # a stock's, a series' or a formula's (free_alerts)
 
-    def _fire(self, a: Alert, tk: Tick, msg: str):
+    def _fire(self, a: Alert, tk: Tick, msg: str, more: dict | None = None) -> dict:
         a.last_fired = tk.ts
         # fired anew: it waits from this fire. AFRESH names the old one by its time, which a print stamped the same ms
         # (a backlog, a sweep) would share: kept, it would take this fire for that one, and never wait
@@ -601,7 +674,7 @@ class AlertEngine:
         if a.note:
             msg = f"{msg} · {a.note}"
         ev = {"alert_id": a.id, "symbol": a.symbol, "ts": tk.ts, "price": tk.price,
-              "message": f"{msg} (last {self._fmt(a, tk.price)})"}
+              "message": f"{msg} (last {self._fmt(a, tk.price)})", **(more or {})}
         try:
             self.store.update_alert(a.id, last_fired=tk.ts, enabled=a.enabled)
             ev["id"] = self.store.add_event(ev)
@@ -609,3 +682,4 @@ class AlertEngine:
             log.warning("alert %s fired, not saved: %s", a.id, e)
             ev["id"] = None
         self.on_fire(ev)
+        return ev

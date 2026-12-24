@@ -32,6 +32,9 @@
 //                                            connect); without: a change it heard live in the last 30 minutes, the
 //                                            latest publication
 //   H|<utc epoch ms>                         heartbeat every 5 s
+//   U|<root>|<contract on>|<its volume>|<next contract>|<its volume>|<yyyy-MM-dd>   (24+, to a server of 24+) a chart
+//                                            future rolling by volume whose next contract traded more on that trade date,
+//                                            once per break: the server checks it and answers with K if it agrees
 //   X|<sym>|<utc epoch ms>|<price>|<size>    a trade from NinjaTrader's history (gap fill, no side)
 //   Y|<sym>|<bar open utc ms>|<o>|<h>|<l>|<c>|<volume>   a 1-minute bar from history (no tick history)
 //   Z|<sym>|<ticks|minutes|error|none>|<count>|<note>     history for <sym> is done
@@ -66,11 +69,25 @@
 // drops what it queued meanwhile (the other sent those trades) and tries again in 30 s; once let in, the gap fill
 // covers the stretch from where the other stopped.
 // V|<version>: the server's version of this wire format (its add-on version, 23+): from 23 it takes a T line's 7th field.
+// On connecting, the add-on (25+) sends what it queued while the server was away once this line comes (3 s at most: a
+// server before 23 sends none; at once if the queue is half full), so a catch-up raised meanwhile keeps its own time
+// (before, the queue went out first, every T line of it without its 7th field, and the server stored that catch-up
+// twice). A queue half full goes before the line comes: from add-on 26 a marked trade in it (a catch-up's) waits for
+// the line there, the lines after it with it, in order, until the line comes, 3 s from connecting have passed (a server
+// before 23: then it goes without its 7th field, as before) or the queue is three quarters full (nothing is dropped
+// for the wait); a connection the server closes meanwhile gets nothing more written into it, and the held trade goes
+// first on the next. Its Q lines start once the queue has gone.
 // W|<root>,<root>,...: the futures in the app's watchlists ("ZN,SR3,NG"); the add-on quotes each one's front month
 // (Q lines only, no trades) and follows its rolls. Roots NinjaTrader does not know are skipped.
 // R|<root>|<volume|dates|MM-yy>|<contract charted last>: how a chart future rolls (Connections > Instruments). volume
 // (the default): to the next contract in the 16:00-17:00 CT break (or a weekend) after a session in which the next one
-// traded more, or two days after NinjaTrader's roll date if the volumes never came; never back to an older contract.
+// traded more, or two days after NinjaTrader's roll date if the volumes never came; never back to an older contract
+// unless the server says so (K). The volumes are each contract's day count as NinjaTrader had it while CME was open,
+// compared from 16:05 to 16:55 and not within 2 minutes of the contract's last trade (add-on 24: 23 compared counts
+// heard as the next session opened, on a PC clock behind the exchange's, and rolled ES a week early). A server of 24+
+// is asked first (U line).
+// K|<root>|<contract>: (server 24+) a chart future to this contract now: the roll by volume it confirmed, or the
+// contract before when it found a roll wrong afterwards (TWS's volumes). Its C line goes as for any roll.
 // dates: NinjaTrader's own roll dates. MM-yy: that month, until changed in the app. Until a chart future's first R
 // line, its trades and its C line are held back (it may be on the wrong contract); with a server that sends no R
 // lines, they go 10 s after connecting. A market the server's I line leaves out (a built-in one, or one taken off
@@ -99,10 +116,18 @@ namespace NinjaTrader.NinjaScript.AddOns
 		private static readonly string[] Contracts = { "ES 12-26", "NQ 12-26", "CL 12-26", "GC 12-26", "MES 12-26", "MNQ 12-26" };
 		private const string Host     = "127.0.0.1";
 		private const int    Port     = 8801;
-		private const string Token    = "";       // must equal CHART_NT_TOKEN if the server sets one
+		private const string Token    = "";       // leave empty and use TokenFile below (a token put here the old way still works)
+		// The server's token (CHART_NT_TOKEN, or Token on Connections > NinjaTrader), when it sets one: the first line of
+		// this file in NinjaTrader's user folder (Documents\NinjaTrader 8), read at each connection, so the token is never
+		// in this source or a copy of it (git, a download, update.cmd's) and a new one needs no F5. No file, or an empty
+		// one: Token above (empty: no token, as before).
+		private const string TokenFile = "tatanka_token.txt";
+		private static string TokenDir;   // where TokenFile is: NinjaTrader's user folder; a test's own
 		private const int    MaxQueue = 200000;   // lines buffered while the server is down; the oldest are dropped
 		private const long   TickHistoryMaxMs = 3L * 86400000;   // longer gaps come as 1-minute bars
-		private const int    Version  = 23;       // raised with each change; the server's ADDON_VERSION
+		private const int    Version  = 27;       // raised with each change; the server's ADDON_VERSION
+		private const int    ConfirmsFrom = 24;   // a server this new confirms a roll by volume (U, then its K line)
+		private const long   QuietMs = 120000;    // no roll decided within this of the contract's last live trade
 		private const int    MarksFrom = 23;      // a server whose V line says this or later takes a T line's 7th field
 		private const long   QuoteLiveMs = 60000;   // a symbol's Q lines stop once its market data is silent this long
 		private const long   ReplayMs = 20 * 60000; // a trade older than this when it comes is NinjaTrader's replay of its last
@@ -114,6 +139,8 @@ namespace NinjaTrader.NinjaScript.AddOns
 		// How long history waits (ms): between tries, for NinjaTrader's answer, and its data connection's checks. Fields,
 		// not constants, only so the tests can make them short.
 		private static int   HistoryRetryMs = 30000, HistoryWaitMs = 5 * 60000, DataWaitMs = 5000;
+		// On connecting, how long what was queued meanwhile waits for the server's V line (ms): a server before 23 sends none.
+		private static int   VersionWaitMs = 3000;
 		private const long   HeldMs = 5 * 60000;    // its settlement on subscribing, or with its data back, comes within this
 		private const long   SettleLiveMs = 30 * 60000;   // the server's publish grace: a change heard live this recently
 		                                                  // is today's to it; one sent later than this goes held
@@ -134,7 +161,12 @@ namespace NinjaTrader.NinjaScript.AddOns
 		// By contract ("ES 12-26"), the newest own time (UTC ms) of the trades NinjaTrader gave for it: its replay of the
 		// last trade is never newer, while live trades keep moving on.
 		private readonly ConcurrentDictionary<string, long> newestAt = new ConcurrentDictionary<string, long>();
-		private readonly ConcurrentDictionary<string, long> nextVolume = new ConcurrentDictionary<string, long>();   // by contract
+		// By contract ("ES 12-26"), its day volume as NinjaTrader counted it while CME was open: the most heard on each trade
+		// date (Count). Rolling by volume compares the session just ended's of the contract on and the next.
+		private sealed class DayCount { public DateTime Date; public long Volume; }
+		private readonly ConcurrentDictionary<string, DayCount> sessionVolume = new ConcurrentDictionary<string, DayCount>();
+		private readonly ConcurrentDictionary<string, long> liveTradeAt = new ConcurrentDictionary<string, long>();   // by root: PC ms of its last live trade
+		private readonly ConcurrentDictionary<string, DateTime> askedOn = new ConcurrentDictionary<string, DateTime>();   // by root: the trade date its U line asked about
 		private readonly ConcurrentDictionary<string, double> settlement = new ConcurrentDictionary<string, double>();
 		// By symbol, until when (PC ms) its next settlement is the one NinjaTrader held, not a change heard live: set as
 		// it subscribes, and while NinjaTrader's data connection is down (its settlement then may be a day or more old).
@@ -148,6 +180,17 @@ namespace NinjaTrader.NinjaScript.AddOns
 		private volatile bool heardR;   // an R line on this connection: the server says how each one rolls
 		private volatile int connection;   // counts connections to the server: history asked on an older one is dropped
 		private volatile int serverVersion;   // what this connection's server said in its V line (0: none, a server before 23)
+		private volatile bool resendQueued;   // a connect's fills and positions queued, not sent yet: not queued again
+		// A marked trade (a catch-up's) taken from the queue before the server's V line came: it waits for the line, the
+		// queue behind it, and goes first on the next connection if this one ends meanwhile (cleared only once it went
+		// out, flushed, on a connection the server had not closed). The send loop's alone.
+		private string heldLine;
+		private volatile int readEnded = -1;   // the connection whose reader saw it end (the server closed it, or it broke)
+		private string readError;   // the last failure taking one of the server's lines, said once
+		// The last V line heard from any server, kept over reconnects: whether a roll by volume is asked about (24+, U) or
+		// made on the add-on's own counts (23). 0: none heard yet (NinjaTrader started with the server away, or one
+		// before 23), when none is made by volume (the late rule still rolls). A server of 24 sends V before its R lines.
+		private volatile int knownVersion;
 		private volatile bool turnedAway;  // the server said BYE: another add-on has it
 		// Per symbol, NinjaTrader's time (whole seconds) of the first trade queued since the last connection ended: a
 		// GAP's open end stops there, on the same clock as the history (the server's cut is when trades arrive).
@@ -175,6 +218,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 		private long nextClock;
 		private BlockingCollection<string> queue;
 		private CancellationTokenSource cts;
+		private string tokenSaid;   // where the last connection's token came from (ReadToken), said again when it changes
 		private Thread sender;
 		private long dropped;
 
@@ -187,6 +231,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 			}
 			else if (State == State.Active)
 			{
+				if (TokenDir == null) TokenDir = NtUserDir();
 				queue  = new BlockingCollection<string>(new ConcurrentQueue<string>(), MaxQueue);
 				cts    = new CancellationTokenSource();
 				sender = new Thread(SendLoop) { IsBackground = true, Name = "TatankaChartFeed" };
@@ -436,8 +481,10 @@ namespace NinjaTrader.NinjaScript.AddOns
 		}
 
 		// The contract a market should be on now, by its mode. By volume it only moves forward, one contract at a time,
-		// only while CME is shut: once the next contract traded more in the session just ended, or two days after
-		// NinjaTrader's roll date if the volumes never came. Call with `feeds` locked.
+		// only while CME is shut (Deciding): two days after NinjaTrader's roll date if the volumes never crossed; once
+		// the next contract traded more in the session just ended (Count's of both), a server of 24+ is asked (U line)
+		// and rolls it if it agrees (its K line); with a server of 23 it rolls on these counts, and with none heard from
+		// yet (knownVersion) not by volume. Call with `feeds` locked.
 		private Instrument Target(Feed f, DateTime ct)
 		{
 			DateTime rollDate;
@@ -450,12 +497,81 @@ namespace NinjaTrader.NinjaScript.AddOns
 			}
 			Instrument next = NextContract(f.Master, f.Current);
 			WatchNext(f, next);
-			if (next == null || !Shut(ct)) return f.Current;
-			DateTime tradeDate = ct.TimeOfDay >= TimeSpan.FromHours(16) ? ct.Date.AddDays(1) : ct.Date;
-			long cur, nxt;
-			bool traded = dayVolume.TryGetValue(f.Master.Name, out cur) && nextVolume.TryGetValue(next.FullName, out nxt) && nxt > cur;
-			bool late = byDates != null && Months(byDates) > Months(f.Current) && tradeDate > rollDate.Date.AddDays(2);
-			return traded || late ? next : f.Current;
+			long last;
+			if (next == null || !Deciding(ct) || (liveTradeAt.TryGetValue(f.Master.Name, out last) && NowMs() - last < QuietMs))
+				return f.Current;   // (a trade of it this recently: CME is open, whatever the PC's clock says)
+			DateTime tradeDate = TradeDate(ct), ended = Ended(ct);
+			if (byDates != null && Months(byDates) > Months(f.Current) && tradeDate > rollDate.Date.AddDays(2)) return next;
+			DayCount cur, nxt;
+			if (!sessionVolume.TryGetValue(f.Current.FullName, out cur) || !sessionVolume.TryGetValue(next.FullName, out nxt)
+				|| cur.Date != ended || nxt.Date != ended || nxt.Volume <= cur.Volume)
+				return f.Current;
+			string said = string.Format(Inv, "{0} traded {1:N0} on {2:MM-dd}, {3} {4:N0}", next.FullName, nxt.Volume, ended,
+				f.Current.FullName, cur.Volume);
+			if (knownVersion < ConfirmsFrom)
+			{
+				if (knownVersion == 0) return f.Current;   // no server heard from yet: none by volume until one says
+				Print("TatankaChartFeed: " + f.Master.Name + " rolls by volume: " + said);   // a server of 23: on these counts
+				return next;
+			}
+			DateTime was;
+			if (!askedOn.TryGetValue(f.Master.Name, out was) || was != ended)
+			{
+				askedOn[f.Master.Name] = ended;
+				Enqueue(string.Format(Inv, "U|{0}|{1}|{2}|{3}|{4}|{5:yyyy-MM-dd}", f.Master.Name, f.Current.FullName, cur.Volume,
+					next.FullName, nxt.Volume, ended));
+				Print("TatankaChartFeed: " + said + ": the server checks it before " + f.Master.Name + " rolls");
+			}
+			return f.Current;
+		}
+
+		// A contract's day volume (NinjaTrader's DailyVolume, live data) at `ct`: counted for its trade date while CME is
+		// open, the most heard that day. One heard in the break or a weekend is left out: NinjaTrader starts a contract's
+		// count again at its first trade of the next day, and a PC clock behind the exchange's hears that before 17:00
+		// (Dec 3 2026: the contract on, counted again from the open, was compared with the next one's count from the
+		// day before, and ES, RTY and GC rolled a week early).
+		private void Count(Instrument i, long volume, DateTime ct)
+		{
+			if (i == null || volume <= 0 || Shut(ct)) return;
+			DateTime day = TradeDate(ct);
+			sessionVolume.AddOrUpdate(i.FullName, k => new DayCount { Date = day, Volume = volume },
+				(k, d) => d.Date != day || volume > d.Volume ? new DayCount { Date = day, Volume = volume } : d);
+		}
+
+		// The trade date a time belongs to: from the 17:00 CT open, the next day's (the 16:00-17:00 break too).
+		private static DateTime TradeDate(DateTime ct)
+		{
+			return ct.TimeOfDay >= TimeSpan.FromHours(16) ? ct.Date.AddDays(1) : ct.Date;
+		}
+
+		// In the break or a weekend, the trade date of the session that ended before it.
+		private static DateTime Ended(DateTime ct)
+		{
+			if (ct.DayOfWeek == DayOfWeek.Saturday) return ct.Date.AddDays(-1);
+			if (ct.DayOfWeek == DayOfWeek.Sunday) return ct.Date.AddDays(-2);
+			return ct.Date;   // the 16:00-17:00 break (Friday's from 16:00)
+		}
+
+		// When a roll by volume is decided: CME shut from 5 minutes before to 5 minutes after (16:05-16:55 on a weekday),
+		// so a PC clock a few minutes off still decides in the break.
+		private static bool Deciding(DateTime ct)
+		{
+			return Shut(ct.AddMinutes(-5)) && Shut(ct.AddMinutes(5));
+		}
+
+		// The server's K line (24+): a chart future to this contract now, a roll by volume it confirmed or one it found
+		// wrong afterwards (the contract before). Its C line goes as for any roll.
+		private void Switch(string root, string contract)
+		{
+			Instrument i = Instrument.GetInstrument(contract);
+			if (i == null || i.MasterInstrument == null || i.MasterInstrument.Name != root) return;
+			lock (feeds)
+				foreach (Feed f in feeds)
+					if (!f.QuoteOnly && f.Master.Name == root && f.Current != null && f.Current.FullName != i.FullName)
+					{
+						Print("TatankaChartFeed: the server rolls " + root + " to " + i.FullName);
+						Forward(f, i);
+					}
 		}
 
 		// By volume: watch `next`'s day volume (instead of whatever was watched before; null: none). Call with `feeds` locked.
@@ -482,7 +598,8 @@ namespace NinjaTrader.NinjaScript.AddOns
 		// The next contract's day volume (instrument thread), for rolling by volume; never Market Replay's.
 		private void OnNextData(object source, MarketDataEventArgs e)
 		{
-			if (e.MarketDataType == MarketDataType.DailyVolume && IsLiveData()) nextVolume[e.Instrument.FullName] = (long)e.Volume;
+			if (e.MarketDataType == MarketDataType.DailyVolume && IsLiveData())
+				Count(e.Instrument, (long)e.Volume, TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Central));
 		}
 
 		// The server's choice for a chart future (R line): volume, dates or a month; and the contract it charted last, so
@@ -582,8 +699,10 @@ namespace NinjaTrader.NinjaScript.AddOns
 						else if (p.Length >= 2 && p[0] == "V")
 						{
 							int v;
-							if (gen == connection && int.TryParse(p[1], NumberStyles.Integer, Inv, out v)) serverVersion = v;
+							if (gen == connection && int.TryParse(p[1], NumberStyles.Integer, Inv, out v)) serverVersion = knownVersion = v;
 						}
+						else if (p.Length == 3 && p[0] == "K")
+							Switch(p[1], p[2]);
 						else if (p.Length >= 2 && p[0] == "BYE")
 						{
 							turnedAway = true;   // the send loop hangs up
@@ -591,8 +710,15 @@ namespace NinjaTrader.NinjaScript.AddOns
 						}
 					}
 				}
+				readEnded = gen;   // the server closed it: the send loop writes nothing more into it, and connects again
 			}
-			catch (Exception) { }   // the connection closed; the send loop reconnects
+			catch (IOException) { readEnded = gen; }   // it broke (or this end closed it): the same
+			catch (ObjectDisposedException) { readEnded = gen; }
+			catch (Exception ex)   // one of its lines failed in the add-on: as before 26, this connection goes on with no more
+			{                      // of them read (the next connection reads its own), said once per message; not ended for it
+				if (ex.Message != readError) Print("TatankaChartFeed: reading the server's lines failed: " + ex.Message);
+				readError = ex.Message;
+			}
 		}
 
 		// The server's chart symbols (Connections > Instruments, sent on connect): forward each root's trades, as the
@@ -748,6 +874,60 @@ namespace NinjaTrader.NinjaScript.AddOns
 			}
 			catch (Exception) { }
 			return TimeZoneInfo.Local;
+		}
+
+		// NinjaTrader's user folder (Documents\NinjaTrader 8), where TokenFile is: NinjaTrader.Core.Globals.UserDataDir, read
+		// as ReadNtZone reads its options; else the Documents folder's "NinjaTrader 8"
+		private static string NtUserDir()
+		{
+			try
+			{
+				foreach (System.Reflection.Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+				{
+					Type g = a.GetType("NinjaTrader.Core.Globals", false);
+					if (g == null) continue;
+					System.Reflection.PropertyInfo p = g.GetProperty("UserDataDir");
+					object v = p != null ? p.GetValue(null, null) : null;
+					if (v == null)
+					{
+						System.Reflection.FieldInfo f = g.GetField("UserDataDir");
+						v = f != null ? f.GetValue(null) : null;
+					}
+					string dir = v as string;
+					if (!string.IsNullOrEmpty(dir)) return dir;
+					break;
+				}
+			}
+			catch (Exception) { }
+			return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "NinjaTrader 8");
+		}
+
+		// The token a HELLO line carries: TokenFile's first line that isn't blank, else Token. said: where it came from, for
+		// NinjaScript Output (never the token itself); null when there is no file (nothing to say, as before).
+		private static string ReadToken(string dir, out string said)
+		{
+			string path = Path.Combine(dir ?? "", TokenFile), fallback = Token.Length > 0 ? "the token in the add-on" : "no token";
+			try
+			{
+				if (!File.Exists(path))
+				{
+					said = null;
+					return Token;
+				}
+				foreach (string line in File.ReadAllLines(path))
+				{
+					string t = line.Trim('\uFEFF', ' ', '\t', '\r', '\n');
+					if (t.Length == 0) continue;
+					said = "the token from " + path;
+					return t;
+				}
+				said = path + " is empty: " + fallback;
+			}
+			catch (Exception ex)
+			{
+				said = path + " could not be read (" + ex.Message + "): " + fallback;
+			}
+			return Token;
 		}
 
 		private static long ToUtcMs(DateTime t, TimeZoneInfo zone)
@@ -1238,6 +1418,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 				double price = e.Instrument.MasterInstrument.RoundToTickSize(e.Price);
 				VolumeCheck vc = volumeChecks.GetOrAdd(sym, k => new VolumeCheck());
 				lock (vc) vc.Sent += (long)e.Volume;
+				liveTradeAt[sym] = now;
 				int side = (e.Ask > 0 && price >= e.Ask) ? 1 : (e.Bid > 0 && price <= e.Bid) ? -1 : 0;
 				lastPrice[sym] = price;
 				// Older than the second its history request stops at (firstLive: NinjaTrader's catch-up of recent trades as
@@ -1278,6 +1459,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 			{
 				dayVolume[sym] = e.Volume;
 				CheckVolume(sym, (long)e.Volume);
+				Count(e.Instrument, (long)e.Volume, TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Central));
 			}
 		}
 
@@ -1381,6 +1563,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 					{
 						Interlocked.Increment(ref dropped);
 						firstLive.Clear();   // a first trade may be the one dropped: taken again from one still queued
+						resendQueued = false;   // ...and fills queued for the server: sent again on connecting
 					}
 				}
 			}
@@ -1438,6 +1621,14 @@ namespace NinjaTrader.NinjaScript.AddOns
 			return roots;
 		}
 
+		// Whether a marked trade taken from the queue waits for the server's V line still: none has come on this
+		// connection, one still may (VersionWaitMs from connecting: a server before 23 sends none) and the queue has room
+		// (under three quarters full: it drops its oldest when full, and nothing is dropped for the wait).
+		private bool Holds(System.Diagnostics.Stopwatch waited)
+		{
+			return serverVersion == 0 && waited.ElapsedMilliseconds < VersionWaitMs && queue.Count < MaxQueue / 4 * 3;
+		}
+
 		private void SendLoop()
 		{
 			CancellationToken ct = cts.Token;
@@ -1447,7 +1638,9 @@ namespace NinjaTrader.NinjaScript.AddOns
 				{
 					string drop;
 					while (queue.TryTake(out drop)) { }
+					heldLine = null;
 					firstLive.Clear();
+					resendQueued = false;
 					turnedAway = false;
 				}
 				try
@@ -1460,7 +1653,13 @@ namespace NinjaTrader.NinjaScript.AddOns
 						{
 							w.NewLine = "\n";
 							serverVersion = 0;   // until this server's V line
-							w.WriteLine("HELLO|" + Token + "|" + Version);
+							string said, token = ReadToken(TokenDir, out said);
+							if (said != tokenSaid)
+							{
+								tokenSaid = said;
+								if (said != null) Print("TatankaChartFeed: " + said);
+							}
+							w.WriteLine("HELLO|" + token + "|" + Version);
 							heardR = false;
 							lock (feeds)   // (Forward and Release queue theirs with it locked)
 							{
@@ -1486,27 +1685,70 @@ namespace NinjaTrader.NinjaScript.AddOns
 								w.WriteLine(string.Format(Inv, live ? "S|{0}|{1}" : "S|{0}|{1}|held", kv.Key, kv.Value));
 							}
 							SendChanged();   // changes from while it was away first: a connect's positions come after them
-							lock (watchedAccounts)   // fills made while the server was away come again (it keeps each once), then
-								foreach (Account a in watchedAccounts)   // the positions as they are now
-								{
-									SendFills(a);
-									SendPositions(a);
-								}
+							// Fills made while the server was away come again (it keeps each once), then the positions as they
+							// are now; not again while those of a connection before are still queued (a server that keeps
+							// going down before the queue goes: each try would queue them all once more).
+							if (!resendQueued)
+							{
+								lock (watchedAccounts)
+									foreach (Account a in watchedAccounts)
+									{
+										SendFills(a);
+										SendPositions(a);
+									}
+								resendQueued = true;
+							}
 							Print("TatankaChartFeed: connected to " + Host + ":" + Port);
 							NetworkStream stream = client.GetStream();
 							int gen = ++connection;
 							try
 							{
 								new Thread(() => ReadLoop(stream, gen)) { IsBackground = true, Name = "TatankaChartFeed reader" }.Start();
+								// What was queued while the server was away waits for its V line (it comes first, right after
+								// HELLO), so its trades keep their 7th field (Send): a catch-up NinjaTrader raised meanwhile is
+								// kept once. A server before 23 sends none: after VersionWaitMs they go as before, or as soon as
+								// the queue is half full (nothing is dropped for the wait). Heartbeats go meanwhile; quotes and
+								// position changes once the queue has gone (a watchlist future's C line before its Q lines).
+								System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+								bool drained = false;
 								DateTime nextBeat = DateTime.MinValue, nextQuotes = DateTime.MinValue;
-								while (!ct.IsCancellationRequested && !turnedAway)
+								// until the server closes it: its reader sees that first (an end of stream), and nothing more is
+								// written into a connection gone (those lines would be lost; the held one goes on the next)
+								while (!ct.IsCancellationRequested && !turnedAway && readEnded != gen)
 								{
 									string line;
-									if (queue.TryTake(out line, 250, ct))
+									if (serverVersion == 0 && waited.ElapsedMilliseconds < VersionWaitMs && queue.Count < MaxQueue / 2)
+										ct.WaitHandle.WaitOne(10);
+									else
 									{
-										bool marks = serverVersion >= MarksFrom;
-										Send(w, line, gen, marks);
-										while (queue.TryTake(out line)) Send(w, line, gen, marks);
+										// (what this connect queued goes now: if the connection fails meanwhile, the next one
+										// queues the fills and positions again; the server keeps each fill once)
+										resendQueued = false;
+										// the 7th field read for each line: a big queue that went before the V line came (half
+										// full) still has the lines sent after it marked. A marked trade (26) taken while no V
+										// line has come waits for it (Holds), the queue behind it: it goes with its 7th field
+										if (heldLine != null && !Holds(waited))
+										{
+											Send(w, heldLine, gen, serverVersion >= MarksFrom);
+											w.Flush();   // (a failed write keeps it for the next connection)
+											heldLine = null;
+										}
+										if (heldLine != null)
+											ct.WaitHandle.WaitOne(10);
+										else if (queue.TryTake(out line, 250, ct))
+										{
+											do
+											{
+												if (line.Length > 0 && line[0] == '\u0003' && Holds(waited))
+												{
+													heldLine = line;
+													break;
+												}
+												Send(w, line, gen, serverVersion >= MarksFrom);
+											}
+											while (queue.TryTake(out line));
+										}
+										if (heldLine == null) drained = true;
 									}
 									DateTime now = DateTime.UtcNow;
 									if (!heardR && !held.IsEmpty && now >= releaseAt)
@@ -1515,7 +1757,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 											foreach (Feed f in feeds) Release(f);
 										releaseAt = DateTime.MaxValue;
 									}
-									if (now >= nextQuotes)
+									if (drained && now >= nextQuotes)
 									{
 										SendQuotes(w);
 										nextQuotes = now.AddSeconds(1);

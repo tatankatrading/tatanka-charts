@@ -77,7 +77,7 @@ def trades(fills: list[dict], positions: list[dict] = ()) -> list[dict]:
                 t = open_[key] = {"account": f["account"], "symbol": f["symbol"], "contract": f["contract"],
                                   "side": f["side"], "entry_ts": f["ts"], "pos": 0, "max_qty": 0, "in_qty": 0, "in_px": 0.0,
                                   "out_qty": 0, "out_px": 0.0, "commission": 0.0, "point_value": f["point_value"], "fills": [],
-                                  "first_price": f["price"]}
+                                  "ids": [], "first_price": f["price"]}
             if f["side"] == t["side"]:   # adding
                 t["pos"] += qty
                 t["in_qty"] += qty
@@ -85,6 +85,7 @@ def trades(fills: list[dict], positions: list[dict] = ()) -> list[dict]:
                 t["max_qty"] = max(t["max_qty"], t["pos"])
                 t["commission"] += f["commission"] * qty / f["qty"]
                 t["fills"].append(f["exec_id"])
+                t["ids"].append(f["exec_id"])
                 qty = 0
             else:                        # reducing, maybe through flat
                 take = min(qty, t["pos"])
@@ -143,10 +144,14 @@ def _known(p: dict, open_: dict, out: list) -> None:
         "account": p["account"], "symbol": p["symbol"], "contract": p["contract"], "side": 1 if p["qty"] > 0 else -1,
         "entry_ts": p["ts"], "pos": abs(p["qty"]), "max_qty": abs(p["qty"]), "in_qty": abs(p["qty"]),
         "in_px": abs(p["qty"]) * p["avg_price"], "out_qty": 0, "out_px": 0.0, "commission": 0.0,
-        "point_value": p["point_value"], "fills": [], "first_price": p["avg_price"], "from_position": True}
+        "point_value": p["point_value"], "fills": [], "ids": [], "first_price": p["avg_price"], "from_position": True}
 
 
 def _finish(t: dict, open_: bool = False, unseen: bool = False) -> dict:
+    """The trade as given out. Its key is the execution id of the fill that opened it: a fill opens at most one trade, so
+    with the account it is the trade's own, however often it is rebuilt (one from a position, with no such fill:
+    pos:<contract>:<entry time>). ids: the fills on its entry side; every: all its fills, in order; traded: the
+    contracts closed (a trade scaled out and in again closes more than it held at once, qty)."""
     entry = t["in_px"] / t["in_qty"]
     exit_ = t["out_px"] / t["out_qty"] if t["out_qty"] and not unseen else None
     pts = None if exit_ is None else (exit_ - entry) * t["side"]
@@ -157,7 +162,9 @@ def _finish(t: dict, open_: bool = False, unseen: bool = False) -> dict:
             "gross": gross, "commission": round(t["commission"], 2),
             "net": None if gross is None else gross - t["commission"], "open": open_, "fills": len(t["fills"]),
             "first_price": t["first_price"], "last_price": t.get("last_price"),
-            "from_position": t.get("from_position", False), "unseen_exit": unseen}
+            "from_position": t.get("from_position", False), "unseen_exit": unseen,
+            "key": f"pos:{t['contract']}:{t['entry_ts']}" if t.get("from_position") else t["ids"][0],
+            "traded": t["out_qty"], "ids": list(t["ids"]), "every": list(t["fills"])}
 
 
 def excursions(db_path, tr: dict, tick: float, db=None, until: int | None = None, rolled: int = 0) -> None:
@@ -189,9 +196,14 @@ def excursions(db_path, tr: dict, tick: float, db=None, until: int | None = None
     tr["mfe"], tr["mae"] = round(max(0.0, fav) / tick) * tick, round(max(0.0, adv) / tick) * tick
 
 
+def outcome(net: float) -> int:
+    """A result to the cent: 1 a win, -1 a loss, 0 a scratch (out at the entry with no commission)."""
+    return 1 if net >= 0.005 else -1 if net <= -0.005 else 0
+
+
 def stats(trs: list[dict]) -> dict:
     done = [t for t in trs if not t["open"] and t["net"] is not None]
-    wins, losses = [t["net"] for t in done if t["net"] > 0], [t["net"] for t in done if t["net"] <= 0]
+    wins, losses = [t["net"] for t in done if outcome(t["net"]) > 0], [t["net"] for t in done if outcome(t["net"]) < 0]
     days = defaultdict(lambda: {"net": 0.0, "trades": 0})
     for t in done:
         d = (sessions.to_ct(t["exit_ts"]) + timedelta(hours=7)).date().isoformat()   # the trade date (17:00 CT open)
@@ -199,6 +211,7 @@ def stats(trs: list[dict]) -> dict:
         days[d]["trades"] += 1
     return {"trades": len(done), "open": sum(1 for t in trs if t["open"]), "net": sum(t["net"] for t in done),
             "commission": sum(t["commission"] for t in done), "wins": len(wins), "losses": len(losses),
+            "scratch": len(done) - len(wins) - len(losses),
             "win_rate": len(wins) / len(done) * 100 if done else None,
             "avg_win": sum(wins) / len(wins) if wins else None, "avg_loss": sum(losses) / len(losses) if losses else None,
             "profit_factor": sum(wins) / -sum(losses) if losses and sum(losses) < 0 else None,

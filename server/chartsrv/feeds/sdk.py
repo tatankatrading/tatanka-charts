@@ -267,9 +267,12 @@ class FeedPlugin:
         return True
 
     def quote(self, market, symbol: str, last: float, prev_close: float | None = None, volume: float | None = None,
-              at: int | None = None) -> bool:
+              at: int | None = None, contract: str | None = None) -> bool:
         """A watchlist quote: last price, previous close (for the change), the day's volume, its own time (ms).
-        `symbol` as wanted() gives it ("ZS1!" the future, "ZS" the stock); a futures feed's root is its future's."""
+        `symbol` as wanted() gives it ("ZS1!" the future, "ZS" the stock); a futures feed's root is its future's.
+        contract: the month a future's quote is of ("ES 03-27"). A future charted here takes quotes of the contract it
+        is charted on only: a quotes feed's of it, without this, are left out (the futures feed supplying it needs
+        none: its quotes are of the contract it sends)."""
         try:   # plain numbers (a pandas row's are numpy's, an API's can be text): every page gets them as JSON
             last = float(last)
             prev_close = float(prev_close) if prev_close is not None else None
@@ -285,8 +288,10 @@ class FeedPlugin:
             return False
         self.stats["quotes"] += 1
         self.stats["last_msg_ms"] = int(time.time() * 1000)
+        named = {"contract": contract.strip()[:24]} if isinstance(contract, str) and contract.strip() else {}
         market.on_quote(key, last, prev_close if prev_close and math.isfinite(prev_close) else None,
-                        volume if volume is not None and math.isfinite(volume) and volume >= 0 else None, source=self.name, at=at)
+                        volume if volume is not None and math.isfinite(volume) and volume >= 0 else None, source=self.name, at=at,
+                        **named)
         return True
 
     def contract(self, market, symbol: str, name: str, was: str | None = None):

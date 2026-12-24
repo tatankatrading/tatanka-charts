@@ -36,6 +36,15 @@ def make_bars(n=2500, seed=7):
     return out
 
 
+def gapped(bars):
+    """The same bars with every fifth opening two ticks from the close before (make_bars opens each at it)."""
+    for k, b in enumerate(bars):
+        if k % 5 == 4:
+            b["o"] = b["o"] + 0.5
+            b["h"], b["l"] = max(b["h"], b["o"]), min(b["l"], b["o"])
+    return bars
+
+
 def configs():
     out = []
     for kind, d in ta.IND.items():
@@ -55,12 +64,15 @@ def configs():
 def py_values(bars, c):
     params = {k: ta.clean_value(kd, c[k], lo, hi, k) if isinstance(kd, tuple) or kd == "int" else ta.clean_value(kd, min(hi, max(lo, c[k])), lo, hi, k)
               for k, _, lo, hi, kd in ta.IND[c["type"]]["params"]}   # as the chart cleans them (indClean)
-    r, out = ta.runner(c["type"], params), []
+    params.update(ta.clean_calc(c["type"], c, c["type"]))   # its source, moving average types and xp numbers
+    r, out, final = ta.runner(c["type"], params), [], ta.IND[c["type"]].get("final")
     for b in bars:
         bar = SimpleNamespace(**b)
         f = r.step(bar, False)
         v = r.step(bar, True)
-        assert f == v, (c, b)   # the forming bar's value is the closed bar's, and leaves nothing behind
+        # the forming bar's value is the closed bar's, and leaves nothing behind; swings and ZigZag's turns: only a closed
+        # bar makes one, the forming one shows what was final before it
+        assert f == (out[-1] if final and out else [None] * len(v) if final else v), (c, b)
         out.append(v)
     return out
 
@@ -84,7 +96,8 @@ def test_chart_and_server_compute_the_same(tmp_path):
         js = got["defs"][kind]
         assert js["lines"] == d["lines"] and js["labels"] == ta.LABELS[kind] and js["name"] == d["name"], kind
         assert [[k, dv, lo, hi, list(kd) if isinstance(kd, tuple) else kd] for k, dv, lo, hi, kd in d["params"]] == js["params"], kind
-    assert set(got["defs"]) - set(ta.IND) == {"cvd", "cot"}
+        _same_calc_defs(kind, d, js)
+    assert set(got["defs"]) - set(ta.IND) == {"cvd", "cot", "delta"}
     for c, js in zip(cfgs, got["out"]):
         py = py_values(bars, c)
         width = len(ta.IND[c["type"]]["lines"])
@@ -92,6 +105,66 @@ def test_chart_and_server_compute_the_same(tmp_path):
         assert not bad, (c, bad[:3])
         have = sum(v[0] is not None for v in py)   # most bars have a value (weekly and monthly pivots: after the first period)
         assert have > (0 if c.get("range") in ("Weekly", "Monthly") else len(bars) // 2), c
+
+
+def _same_calc_defs(kind, d, js):
+    """The same source, moving average types (and the words they add), xp numbers and drawn-only-with lines."""
+    assert js["src"] == d.get("src"), kind
+    assert js["ma"] == {slot: [dv, [list(x) for x in ch]] for slot, (dv, ch) in d.get("ma", {}).items()}, kind
+    assert js["xp"] == [[k, dv, lo, hi, kd, [on[0], list(on[1])] if on else None] for k, dv, lo, hi, kd, on in d.get("xp", [])], kind
+    assert js["on"] == {line: [on[0], list(on[1])] for line, on in d.get("on", {}).items()}, kind
+
+
+SOURCES = ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4"]
+
+
+def calc_configs():
+    """Each indicator with a source at every source, each moving average slot at every type (the others at theirs), and
+    each xp number off its default with a type that uses it."""
+    out = []
+    for kind, d in ta.IND.items():
+        if "src" in d:
+            out += [{"type": kind, "src": s} for s in SOURCES if s != d["src"]]
+        for slot, (dv, choices) in d.get("ma", {}).items():
+            out += [{"type": kind, "ma": {slot: t}} for t, _ in choices if t != dv]
+        for k, dv, lo, hi, kd, cond in d.get("xp", []):
+            v = dv + 4 if kd == "int" else round(dv * 0.75, 3)
+            out.append({"type": kind, k: v, **({"ma": {cond[0]: cond[1][0]}} if cond else {})})
+    out.append({"type": "kelt", "len": 20, "mult": 2, "src": "close", "ma": {"basis": "ema", "bands": "atr"}, "atrLen": 10})   # TradingView's
+    out.append({"type": "macd", "ma": {"osc": "sma", "signal": "sma"}, "src": "hl2"})
+    return [{**{k: dv for k, dv, *_ in ta.IND[c["type"]]["params"]}, **c} for c in out]   # the rest at their defaults
+
+
+def _without(c):
+    """What a setting is measured against: without its xp numbers if it has some (the same types), else at the
+    indicator's source and averages."""
+    xp = {k for k, dv, *_ in ta.IND[c["type"]].get("xp", []) if c.get(k, dv) != dv}
+    return {k: v for k, v in c.items() if k not in (xp or {"src", "ma"})}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_chart_and_server_compute_the_same_with_every_source_and_average(tmp_path):
+    """Every source on every indicator that reads one, every moving average type in every slot, every xp number: the
+    chart's and the server's values bar for bar, the same words in the name, the same lines drawn; and each differs from
+    the indicator at its defaults (it does change something)."""
+    bars, cfgs = gapped(make_bars(1200, seed=11)), calc_configs()
+    (tmp_path / "bars.json").write_text(json.dumps(bars))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfgs + [_without(c) for c in cfgs]))
+    r = subprocess.run(["node", str(Path(__file__).with_name("ta_parity.js")), str(WEB), str(tmp_path / "bars.json"), str(tmp_path / "cfg.json")],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    n = len(cfgs)
+    for c, js, base, named in zip(cfgs, got["out"][:n], got["out"][n:], got["named"]):
+        width = len(ta.IND[c["type"]]["lines"])
+        py = py_values(bars, c)
+        bad = [(i, a, b) for i, (a, b) in enumerate(zip(py, js)) if not all(close(x, y) for x, y in zip(a[:width], b[:width]))]
+        assert not bad, (c, bad[:3])
+        assert any(not all(close(x, y) for x, y in zip(a[:width], b[:width])) for a, b in zip(js, base)), c   # it changed something
+        clean = ta.clean_calc(c["type"], c, c["type"])
+        assert named["words"] == ta.calc_words(c["type"], clean), c
+        assert named["lines"] == [ln for ln in ta.IND[c["type"]]["lines"] if ta.line_on(c["type"], ln, clean)], c
+    assert {c.get("src") for c in cfgs} >= set(SOURCES) - {"hlc3"} and len(cfgs) > 140
 
 
 def _b(t, o, h, lo, c, v=100):

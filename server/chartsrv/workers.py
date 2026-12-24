@@ -17,7 +17,8 @@ from multiprocessing import resource_tracker
 
 log = logging.getLogger(__name__)
 # Two pools, so a chart never waits behind the AMT loads of other charts: "chart" builds bars and profiles,
-# "study" runs the AMT engine and indicator alerts' history replays (an AMT load can wait behind those).
+# "study" runs the AMT engine and indicator alerts' history replays (an AMT load can wait behind those). A pool of
+# any other name is one worker, started at its first job: "replay", a day's stored trades run again one after another.
 _pools: dict[str, cf.ProcessPoolExecutor] = {}
 _closed = False   # shut down (the server stopping): no job starts workers again until start()
 
@@ -41,7 +42,7 @@ def _pool(kind: str) -> cf.ProcessPoolExecutor | None:
         return None
     if kind not in _pools:   # spawn: no fork of a server that runs threads; each worker gets the holiday calendar
         from . import sessions
-        _pools[kind] = cf.ProcessPoolExecutor(max_workers=_sizes()[kind], mp_context=mp.get_context("spawn"),
+        _pools[kind] = cf.ProcessPoolExecutor(max_workers=_sizes().get(kind, 1), mp_context=mp.get_context("spawn"),
                                               initializer=sessions.set_calendar, initargs=(sessions.calendar(),))
     return _pools[kind]
 
@@ -97,8 +98,15 @@ def shutdown(wait: bool = False):
 
 # --- the jobs (top level, so a worker can import them) ----------------------------------------------------
 def build_series(db_path, series, symbol, spec, cutoff_rowid, split_t, now):
+    """A chart's (or a study alert's) history: market.build_history, its weekly to yearly VWAPs from their periods'
+    starts (studies.PeriodSeeds, at the first trade or minute it reads)."""
     from .market import build_history
-    build_history(db_path, series, symbol, spec, cutoff_rowid, split_t, now)
+    from .studies import PeriodSeeds
+    series.seeder = PeriodSeeds(db_path, symbol) if series.studies else None
+    try:
+        build_history(db_path, series, symbol, spec, cutoff_rowid, split_t, now)
+    finally:
+        series.seeder = None
     return series
 
 

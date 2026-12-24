@@ -39,7 +39,8 @@ const tabSet = () => TAB, saved = [], tabSetSave = (k, v) => saved.push([k, v]),
 const noop = () => {}, renderPlanLines = noop, setStudy = noop, instRemove = noop, indPutSymbol = async () => {};
 const IND_DEFS = { ema: { lines: [['v', 'EMA']] }, boll: { lines: [['upper', 'Upper'], ['middle', 'Middle'], ['lower', 'Lower']] } };
 const indTitle = (c) => (c.type === 'ema' ? `EMA ${c.len}` : `Bollinger ${c.len} ${c.dev}`), hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-const VWAPS = [{ key: 've', at: 0 }, { key: 'vr', at: 2 }], instKeys = (b) => [b, ...Object.keys(S.st).filter((k) => k.startsWith(`${b}_`))];
+const vwKeys = () => ['ve', 'vr'], instKeys = (b) => [b, ...Object.keys(S.st).filter((k) => k.startsWith(`${b}_`))];
+const indLinesOn = (c) => IND_DEFS[c.type].lines.map(([k, label], i) => [i, k, label]);   // (ta.js: every line, as these draw)
 /*APP*/
 const a = indAdapter('ifthen'), row = a.schema()[0];
 S.ifSet = { InputSeries: 'Bollinger 14 2: Lower' };
@@ -78,10 +79,12 @@ def test_input_series_reads_the_bars_or_an_indicator_line_on_the_chart():
 
 
 STUDY_LINES_JS = """
-const S = { symbol: 'ES', st: { ifthen: true, ve: true, vr: true, b1: true, b2: false, hema: true, hema_2: true, dsma: true, aavp: true },
+const S = { symbol: 'ES', vwSet: {}, stHidden: {}, st: { ifthen: true, ve: true, vr: true, b1: true, b2: false, hema: true, hema_2: true, dsma: true, aavp: true },
   bars: [{ o: 10, h: 14, l: 8, c: 12, st: [11, 0.5, null, null] }, { o: 12, h: 20, l: 11, c: 15, st: [13, 1, 14.5, 0.25] }],
   inds: [], hx: { hema: { vals: [NaN, 13.75] }, hema_2: { vals: [NaN, null] } }, dsmaVals: [[1, 2], [3, 4], [5, 6], [7, 8]] };
-const VWAPS = [{ key: 've', at: 0 }, { key: 'vr', at: 2 }], IND_DEFS = {}, indTitle = () => '';
+const IND_DEFS = {}, indTitle = () => '', L = { LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 } };
+const vwapBasis = (m, sd, pct) => (pct ? m / 100 : sd), vwapBand = (m, b, k) => m + k * b;   // (studies.js)
+const indLinesOn = (c) => IND_DEFS[c.type].lines.map(([k, label], i) => [i, k, label]);   // (ta.js: every line, as these draw)
 const instKeys = (b) => [b, ...Object.keys(S.st).filter((k) => k.startsWith(`${b}_`))];
 /*APP*/
 const at = (name, i = 1) => { const v = ifInputValue(name, i); return Number.isNaN(v) ? 'NaN' : v; };
@@ -97,8 +100,9 @@ console.log(JSON.stringify(out));
 def test_input_series_also_takes_the_vwap_htf_ema_and_daily_sma_lines_on_the_chart():
     """NinjaTrader's Input series can be any indicator on the chart: here also the session and RTH VWAP (with the bands
     shown), each HTF EMA and the four Daily SMA x4 plots, by name, read at the chart's bar."""
-    out = run_app(["INST_RE", "baseOf", "instNo", "IF_BAR_INPUTS", "ifInputName", "ifNum", "ifStudyLines", "ifInputChoices",
-                   "ifInputValue"], STUDY_LINES_JS)
+    out = run_app(["INST_RE", "baseOf", "instNo", "LINE_DASH", "VWAP_BAND", "AV_PLOTS", "hex6", "vwapLook", "VW_ANCHORS", "VW_RE",
+                   "isVw", "vwKeys", "VW_PLAIN", "VW_FRESH", "vwStart", "vwClean", "vwOf", "vwName", "vwVal", "vwValues",
+                   "IF_BAR_INPUTS", "ifInputName", "ifNum", "ifStudyLines", "ifInputChoices", "ifInputValue"], STUDY_LINES_JS)
     assert out["choices"] == ["VWAP (session)", "VWAP (session): +1σ", "VWAP (session): −1σ", "VWAP (RTH)", "VWAP (RTH): +1σ",
                               "VWAP (RTH): −1σ", "HTF EMA", "HTF EMA 2", "Daily SMA x4: DailySMA1", "Daily SMA x4: DailySMA2",
                               "Daily SMA x4: DailySMA3", "Daily SMA x4: DailySMA4"]

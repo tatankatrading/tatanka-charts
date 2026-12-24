@@ -4,8 +4,32 @@
 // (its CACHE name is the version), which saves the new files, and the open pages reload onto it.
 const CACHE = 'charts-v89';
 const VER = CACHE.slice('charts-'.length);
-const FILES = ['app.js', 'press.js', 'ta.js', 'studies.js', 'drawings.js', 'watchlist.js', 'symsearch.js', 'indicators.js', 'layout.js', 'style.css',
-  'vendor/lightweight-charts.standalone.production.js'];
+const FILES = [
+  'app.js',
+  'press.js',
+  'csv.js',
+  'ta.js',
+  'studies.js',
+  'drawings.js',
+  'rollshift.js',
+  'watchlist.js',
+  'symsearch.js',
+  'indicators.js',
+  'layout.js',
+  'journal.js',
+  'journal.css',
+  'drawtools.js',
+  'export.js',
+  'headlines.js',
+  'flowalerts.js',
+  'practice.js',
+  'practice.css',
+  'indmore.js',
+  'feedlight.js',
+  'jigsaw.js',
+  'style.css',
+  'vendor/lightweight-charts.standalone.production.js',
+];
 const SHELL = ['./', 'manifest.webmanifest', ...FILES.map((f) => `${f}?v=${VER}`), 'icons/icon-192.png', 'icons/icon-180.png', 'icons/icon-512.png',
   'icons/icon-maskable-512.png', 'icons/mark.png', 'icons/favicon-32.png'];
 

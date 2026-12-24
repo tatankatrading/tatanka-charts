@@ -1,5 +1,6 @@
 """The watchlist's details panel: today's open, high and low, the 52-week range and the performance over 1W, 1M, 3M,
-YTD and 1Y; for a live future also its contract and how it rolls; for a stock its next earnings date. From what the server already has: its own minutes for a live future's day, Yahoo's daily
+YTD and 1Y; for a live future also its contract (the one its quote is of) and how it rolls, and the sources left out
+for quoting another month of it; for a stock its next earnings date. From what the server already has: its own minutes for a live future's day, Yahoo's daily
 bars (cached a few minutes) for the rest."""
 import logging
 from datetime import date, timedelta
@@ -70,8 +71,9 @@ async def details(m, raw: str, now: int) -> dict:
     if live:
         inst = m.instruments[root]
         out["day"] = _day_live(m, root, now)
-        out["contract"] = m.contracts.get(root)
+        out["contract"] = m.contracts.get(root)   # the chart's: its quote is of it (Market.on_quote)
         out["roll"] = inst.contract
+        out["skipped"] = m.skipped_quotes(key, now)   # sources quoting another month of it, left out
     if live:
         ticker = yahoo_symbol(key)   # its front month there: RTY=F
     elif key.startswith(("FRED:", "EIA:", "DATA:")):

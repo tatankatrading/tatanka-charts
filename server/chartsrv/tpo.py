@@ -24,7 +24,9 @@ DMIN = datetime.min
 ATR_PERIOD = 10
 
 # The settings that change what is computed, with the NinjaTrader defaults and [Range] limits. Colors,
-# box transparency and the bar offset are drawing settings and live in the browser.
+# box transparency and this app's width settings, POC and VAH/VAL labels on the price axis and Extend VAH/VAL are
+# drawing settings and live in the browser (TPO_DRAWING in web/app.js); the bar offset is here, as x0
+# (tpo_service.payload).
 DEFAULTS = {
     "FilterByTime": True,
     "SessionTime": "0830-1500",
@@ -40,6 +42,7 @@ DEFAULTS = {
     "ShowLive": False,
     "ShowValueArea": False,
     "ExtendPoc": False,
+    "ShiftAtRoll": True,          # this app's own (tpo_service.roll): sessions before a contract roll up by its spread
 }
 RANGES = {"BlockMinutes": (5, 240), "TargetRows": (15, 100), "RowHeightTicks": (1, 100), "LetterDays": (1, 5),
           "PolylineDays": (1, 50), "XOffsetBars": (-500, 500)}
@@ -402,6 +405,14 @@ class TpoProfile:
             return self.saved[idx + 1].TimeEnd
         return self.Time0 + timedelta(seconds=colSeconds)
 
+    def NextSessionEnd(self, idx: int, total: int, colSeconds: float):
+        """This app's own: where GetPocExtEnd would end a line carried on through the next session, Extend POC on or
+        off (the next saved session's end; for the last saved one and the developing one, one bar past the last closed
+        bar). Extend VAH/VAL, a drawing setting, draws the value area lines to it in the browser."""
+        if idx + 1 < total:
+            return self.saved[idx + 1].TimeEnd
+        return self.Time0 + timedelta(seconds=colSeconds)
+
     def Frame(self, colSeconds: float) -> list[dict]:
         """The profiles OnRender draws, oldest first: older days as outlines ("P"), the last LetterDays with
         letters ("L"), then the developing session if ShowLive. Times are NinjaTrader close stamps or
@@ -436,8 +447,9 @@ class TpoProfile:
         ext = self.GetPocExtEnd(idx, total, colSeconds)
         pocEnd = prof.TimeStart + timedelta(seconds=(prof.MaxCount + pad) * colSeconds + offsetSec)
         pocExt = ext != DMIN and ext > pocEnd
+        nxt = self.NextSessionEnd(idx, total, colSeconds)   # Extend VAH/VAL's end, as Extend POC's (this app's own)
         d = {"mode": mode, "live": live, "profile": prof, "poc_cols": prof.MaxCount + pad,
-             "poc_end": ext if pocExt else None, "va": None}
+             "poc_end": ext if pocExt else None, "ext_end": nxt if nxt > pocEnd else None, "va": None}
         if self.ShowValueArea:
             d["va"] = self.GetValueArea(prof)
         return d

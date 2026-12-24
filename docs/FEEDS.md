@@ -16,7 +16,8 @@ plugin*), or by pointing a program of their own at the app.
     stay off while it runs.
 - **Quotes**: the watchlists' prices. Several run at once. For each symbol the best source wins (NinjaTrader, then
   IBKR, Alpaca, Coinbase and plugins, then Yahoo); a lower one fills in while a better one is silent. Of two alike,
-  the one quoting a symbol keeps it until it is silent; IBKR's delayed data comes after the real-time ones.
+  the one quoting a symbol keeps it until it is silent; IBKR's delayed data comes after the real-time ones. A future
+  charted here takes quotes of the contract it is charted on only (WATCHLIST.md, "Futures: which contract is quoted").
 - **Data**: series of values by date (FRED, EIA, and plugins: your own CSV) that chart as a line and show in the
   watchlists with their latest value. A plugin's series is `DATA:<symbol>` (e.g. `DATA:GOLDOIL`).
 - More than one of a kind: the **+** on a list adds a second copy of a plugin (two accounts, two CSV series), each
@@ -46,6 +47,11 @@ NinjaTrader), until **Remove from list**, which deletes its settings.
 
 Every trade of the chosen futures from IB Gateway or TWS (IBKR's tick-by-tick "Last" stream), on the front month
 IBKR picks, followed through rolls. Gaps fill from IBKR's 1-minute bars.
+
+Data from Interactive Brokers goes only to your own devices and the Discord channels you mark private: every alert on
+a future this card supplies (price, drawn line, levels, studies, If/Then, indicators, AMT, TPO, gaps) goes to your app
+notifications and your private Discord channels only, never ntfy, and **Post to Discord** of its charts goes to a
+chart-post channel you ticked private only ([ALERTS.md](ALERTS.md#interactive-brokers-data-your-devices-and-your-private-discord-channels)).
 
 1. IB Gateway or TWS running, with the API on: Configure > API > Settings, then **Enable ActiveX and Socket
    Clients** and **Read-Only API**.
@@ -150,6 +156,65 @@ Then chart `DATA:GOLDOIL` (the symbol search, or type it on the chart) or add it
 `2026-10-17`, `10/17/2026`, `2026-10`, `20261017`; values like `1,234.5`, `$12.30`, `4.5%`. Header rows are skipped.
 It is read again every 3 hours, and at once when its card is saved. One series per entry: **+** again adds another.
 
+## Interactive Brokers: historical data and its pacing
+
+The IBKR quotes connection (client 31 by default) asks IBKR's historical data for the charts of what it quotes
+(`ext.py`: about 2,000 of IBKR's bars a chart, then the newest ones at each poll), for stocks' regular closes
+(`exthours`), for roll checks and for a stock's volume profiles (`ib_history.py`: 1-minute, 30-minute and daily bars,
+[CONNECTIONS.md](CONNECTIONS.md), "Interactive Brokers: history for a stock's volume profiles"). IBKR answers a
+pacing violation (error 162) when a request is identical to one of the last 15 seconds, when 6 or more for one
+contract and type come within 2 seconds, or past 60 in any 10 minutes. `feeds/ibkr.py HistPace` counts every request
+this connection sends; the profiles' history alone waits on it, in the background, and keeps under the limits beside
+the charts' requests, which never wait. The Interactive Brokers futures card above is another client with its own
+requests (its gap fill), not counted here: on the same TWS keep its fills and a long history load apart.
+
+## Pre-market and after hours (US stocks and ETFs)
+
+`server/chartsrv/exthours.py` splits a US stock's or ETF's quote into its regular session and its extended-hours move,
+as TradingView does. The IBKR, Alpaca and Yahoo quote feeds call `exthours.after(market, key, source, trade_ms,
+epoch)` right after their `market.on_quote(...)`; it rewrites that quote in `market.quotes` (market.py is unchanged).
+Futures, indices (SPX, VIX), currencies, crypto, FRED and EIA series, formulas and other feeds' quotes (plugins, the
+simulator) stay as they come.
+
+The day is NYSE's, from the app's calendar (`sessions.holidays()`, config/holidays.json): a day CME halts or closes
+for a US holiday is an NYSE holiday, a CME early close (the day after Thanksgiving, Christmas Eve, the day before
+Independence Day) an NYSE half day closing at 12:00 CT. `exthours.where(ms)` gives `("regular" | "pre" | "post", S)`,
+S the last regular session that has opened: regular 08:30 to the close CT; pre from 03:00 CT of the next trading day;
+post from the close through the evening, overnight, weekends and holidays.
+
+| Field | When | What |
+|---|---|---|
+| `last`, `prev`, `ts`, `vol`, `src`, `rt` | always | as before: `last` is the latest trade, extended ones too (price alerts, a chart's last bar and formulas use it); `prev` the source's previous close for the quote's New York day |
+| `chg`, `pct` | always | the regular session's change: in the session `last - prev`; outside it `reg_close - reg_prev` (in the pre-market, the last session's change). With the close not known yet, `last - prev` as before |
+| `reg_close` | outside the session, close known | the close of session S ("At close"); the watchlist's Last shows it |
+| `reg_prev` | with `reg_close` | the close before it: what `chg` is from |
+| `ext`, `ext_chg`, `ext_pct`, `ext_t`, `ext_k` | outside the session, the last trade after S's close | its price, its move from `reg_close` in price and %, its time (ms), `"post"` or `"pre"` (from 03:00 CT of the next trading day). A trade at the close's price within 10 minutes of the close is the closing auction's print, not one |
+
+The regular close, each source the way it is unambiguous for it (a higher rank stands; one alike, the newer):
+
+1. **Its own close** (rank 3). Yahoo: the chart meta's `regularMarketPrice` once that session is over (it stays the
+   regular session's price after the close; its time is the closing auction's print, DELL's 15:04:51 CT) and the daily
+   bars of its 5-day answer (read in the after hours of Nov 24, 2026, each stock's daily bar closed at its regular
+   close and the after-hours trades were only in the 5-minute answer with the pre- and post-market). Alpaca: the snapshot's `dailyBar` and `prevDailyBar`, which hold the regular session only
+   with the closing auction's print (as Alpaca's staff answer it on its forum; not checked against Alpaca itself).
+   `AlpacaQuotes.check_daily` watches that: a daily close that still moves 10 minutes after the close, to the latest
+   after-hours trade's price, stops its daily closes being taken (logged once). IBKR: its daily bars with regular hours
+   only (`reqHistoricalData`, 5 D, 1 day, TRADES, useRTH), asked in the background one at a time outside regular hours,
+   once per session and again 10 minutes after the close (`ExtHours.due`), 5 minutes after a failure.
+2. **The live stream's last regular-hours trade** (rank 2): IBKR's ticks (TWS's last-trade time, tick 45, to the
+   second, else when the price came) and Alpaca's polled latest trade, once the session is over, if the same
+   connection (or run of polls) was up at the close: a connection made after the close whose latest trade is an
+   extended one has none, and its daily bars give it.
+3. **A quote's previous close** (rank 1): the close of the session before the quote's trading day.
+
+Outside regular hours Yahoo also asks `/v7/finance/spark` (20 tickers a request; `/v8/finance/chart` one at a time
+when spark is refused) with `range=2d&interval=5m&includePrePost=true` for the US stocks it quotes: the latest point is
+the last trade (stamped with its own time while its 5 minutes run, else the 5 minutes' start). Every round from
+03:00 CT to the open and from the close to 19:00 CT, every 30 minutes otherwise; a failed one leaves the regular quote.
+
+Tests: `tests/test_ext_hours.py` (the calendar, each source across 15:00 CT, a late start, a half day, the pre-market,
+a holiday) and `tests/test_ext_hours_web.py` (the watchlist in node; the page in Chrome at 1400 and phone widths).
+
 ## Writing a feed plugin
 
 A plugin is one `.py` file in the `feeds/` folder, next to `docker-compose.yml`:
@@ -189,14 +254,14 @@ class MyBroker(FeedPlugin):
 | `self.symbols` | futures: the instruments it supplies (its Futures field); quotes: its Symbols field |
 | `self.name` | its connection id (`my_feed`, `my_feed-2` for a second copy) |
 | `market.instruments` | the chart instruments: `.tick_size`, `.point_value`, `.rth` |
-| `market.watch_keys` | every symbol in the watchlists (quotes); a future as its front month, `ZS1!` (`ZS` is the stock) |
+| `market.watch_keys` | every symbol in the watchlists (quotes); a future as its front month, `ZS1!` (`ZS` is the stock); a future charted here, as the contract it is charted on (`market.contracts`) |
 
 ### What it calls
 
 | | |
 |---|---|
 | `self.trade(market, symbol, ms, price, size, side=0)` | one trade. Only its own instruments; rounded to the tick; a bad value is counted and dropped |
-| `self.quote(market, symbol, last, prev_close, volume, at)` | one watchlist quote, `symbol` as `wanted()` gives it (a futures feed's root, `ES`, is its future's) |
+| `self.quote(market, symbol, last, prev_close, volume, at, contract=None)` | one watchlist quote, `symbol` as `wanted()` gives it (a futures feed's root, `ES`, is its future's). `contract`: the month a future's quote is of (`"ES 03-27"`). A future charted here shows only quotes of the contract it is charted on: a quotes feed's quote of it needs this, naming that month (the futures feed supplying it needs none: its quotes are of the contract it sends) |
 | `self.contract(market, symbol, "ES 03-27")` | the contract it now sends; a change is a roll, sent to the alert channels. Optional `was=`: the name an earlier version of the plugin gave this same contract. A stored one is renamed without a roll, but only at the first report after the update that changed the naming (so far only the IBKR futures plugin's) |
 | `self.connected()` / `self.connected(False, "why")` | its state on the card |
 | `self.waiting("Market closed")` | not connected, not an error |

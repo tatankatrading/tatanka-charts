@@ -60,7 +60,9 @@ S.hx = { hema: hemaH };
 def run_app(parts: list[str], js: str):
     """Runs js in node with the named parts of app.js where it says /*APP*/; what it logs last is the result (JSON)."""
     src = js.replace("/*APP*/", (HEMA_SHIM if "hemaEach" in parts else "") + "\n".join(app_part(p) for p in parts))
-    r = subprocess.run(["node", "-e", src], capture_output=True, text=True)
+    # a long one on stdin: one argument holds at most 128 KB (Linux's MAX_ARG_STRLEN)
+    big = len(src.encode()) > 100_000
+    r = subprocess.run(["node", "-"] if big else ["node", "-e", src], input=src if big else None, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().split("\n")[-1])
 
@@ -143,7 +145,7 @@ def test_rth_footprint_and_profile_leave_out_the_overnight(app_client):
     starts, end = [ct_ms(2026, 10, 20, 14, 55), ct_ms(2026, 10, 21, 8, 30)], ct_ms(2026, 10, 21, 8, 35)   # RTH 5m bars, as sent
     with app_client(ticks) as c:
         rth = c.post("/api/footprint", json={"symbol": "ES", "starts": starts, "end": end, "rth": True}).json()["bars"]
-        assert rth == [{"t": starts[0], "rows": [[24000, 0, 1]]}, {"t": starts[1], "rows": [[23960, 0, 2]]}]
+        assert rth == [{"t": starts[0], "rows": [[24000, 0, 1]], "dmin": 1, "dmax": 1}, {"t": starts[1], "rows": [[23960, 0, 2]], "dmin": 2, "dmax": 2}]
         eth = c.post("/api/footprint", json={"symbol": "ES", "starts": starts, "end": end}).json()["bars"]
         assert [24000, 0, 1] in eth[0]["rows"] and [23920, 1500, 0] in eth[0]["rows"]   # all hours: the night is the bar's
         p = c.get("/api/profile", params={"symbol": "ES", "start": starts[0], "end": end, "rth": True}).json()
@@ -412,6 +414,7 @@ const S = { symbol: 'EURUSD=X', spec: '5m', subId: 1, rth: false, instruments: {
   indCfg: [{ type: 'atr' }], layersReady: false, cs: { volume: true } };
 const chart = { removeSeries() {} }, IND_COLORS = { atr: ['#fff'] }, vol = { applyOptions() {} }, local = { set() {} };
 const makeInd = (c) => { made.push(inst().decimals); return { plots: [] }; };
+const indPanes = () => ({ price: S.indCfg, panes: [] }), indsMake = () => new Map(S.indCfg.map((c) => [c, makeInd(c)])), indPaneSizes = () => {};
 const [cotRequest, indsUpdate, priceOnlyLayout, layerSeries, renderRth, tabSync, renderTf, extMerge, applyPriceFormat, barsLayout,
   renderSymBtn, applyHistory, loadNote, barsClear] = Array(14).fill(() => {});
 const EXT_WAIT_MS = 60e3, EXT_RETRY_MS = 15e3, viewKey = () => '', viewSnap = () => null;
