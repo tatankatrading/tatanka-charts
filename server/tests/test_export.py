@@ -253,8 +253,12 @@ def fill(m, n: int, end: int, v=10, bv=5, sv=3) -> list[int]:
     return ts
 
 
+def fetch(c, **q):
+    return c.get("/api/export/bars", params={"symbol": "ES", "spec": "1m", **q}, headers={"accept-encoding": "gzip"})
+
+
 def ask(c, **q):
-    r = c.get("/api/export/bars", params={"symbol": "ES", "spec": "1m", **q}, headers={"accept-encoding": "gzip"})
+    r = fetch(c, **q)
     return r, [json.loads(x) for x in r.text.splitlines()]
 
 
@@ -458,19 +462,21 @@ def test_bad_requests(client):  # noqa: F811
 
 
 def test_the_loop_stays_free(client, in_session):  # noqa: F811
-    """300,000 minutes on their way to a file: the server answers everything else meanwhile."""
+    """300,000 minutes on their way to a file: the server answers everything else meanwhile. The rows are read after the
+    measuring: json.loads here, in the server's own process, holds it up by itself (0.2 s, more on a slow machine)."""
     fill(client.app.state.market, 300_000, in_session - 5 * 86_400_000)
     worst = []
     for _ in range(3):   # (this machine's other work can hold any one of them up)
         got, slow = [], 0.0
-        t = threading.Thread(target=lambda: got.append(ask(client, start=0, before=in_session)[1][-1]))
+        t = threading.Thread(target=lambda: got.append(fetch(client, start=0, before=in_session)))
         t.start()
         while t.is_alive():
             a = time.perf_counter()
             assert client.get("/api/health").status_code == 200
             slow = max(slow, time.perf_counter() - a)
             time.sleep(0.05)
-        assert got[0]["end"] and got[0]["rows"] >= 300_000
+        end = json.loads(got[0].text.splitlines()[-1])
+        assert end["end"] and end["rows"] >= 300_000
         worst.append(slow)
         if slow < 0.25:
             break
