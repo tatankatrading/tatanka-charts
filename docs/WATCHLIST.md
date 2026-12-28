@@ -167,7 +167,7 @@ Quotes, best source first (Details shows which one a quote came from):
 3. **Yahoo Finance**, the backup and the default until IBKR is set up (`CHART_QUOTES_FEED=yahoo`, no account): stocks,
    ETFs, indices (SPX = ^GSPC, DXY = DX-Y.NYB, KOSPI = ^KS11, ...), yields (US10Y = ^TNX), FX (EURUSD=X), crypto
    (BTC-USD) and US futures (ES=F; a future charted here as the chart's contract, ESZ26.CME). Its quotes can lag
-   10-20 minutes, so it only fills a symbol that NinjaTrader or IBKR has not quoted in the last 2 minutes. Every 15 s (`CHART_YAHOO_POLL_S`). Its previous close is the close of the
+   10-20 minutes, so it only fills a symbol that NinjaTrader or IBKR has not quoted in the last 2 minutes. A future you chart never stays behind its own trades: when neither quotes it but its trades arrive, its row shows the last trade, live, with its change as before. Every 15 s (`CHART_YAHOO_POLL_S`). Its previous close is the close of the
    trading day before the latest price's (worked out from its daily bars; a future's trading day is CME's, so from
    the 17:00 CT open its change is from the day that just closed, not the one before). Futures with no Yahoo twin (FDAX, NCF) show
    **—**, FTUK1! the FTSE 100 index and HSI1! the Hang Seng index; `config/yahoo.json` maps any symbol to a Yahoo ticker

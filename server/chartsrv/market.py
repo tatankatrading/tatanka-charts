@@ -96,6 +96,7 @@ def _flow(m, what: str, *args):
 
 QUOTE_RANK = {"ninjatrader": 3, "ibkr": 2, "alpaca": 2, "coinbase": 2, "yahoo": 1, "fred": 1, "eia": 1, "sim": 0}   # best first
 QUOTE_HOLD_MS = 120_000   # a lesser source fills in after the better one is silent this long
+BEHIND_TRADES_MS = 5_000  # a chart future's quote this much older than its own last trade: the trades quote it
 CHART_QUOTE_S = 600       # a free-data chart's symbol is quoted this long after the chart last asked for bars
 SETTLEMENT_DROPPED = "settlement_bars_dropped"   # once: NinjaTrader's settlement bars a gap fill stored
 WEEKEND_DROPPED = "closed_prints_dropped"   # once: the prints stored over a weekend or a closed holiday before the
@@ -258,6 +259,8 @@ class Market:
         self.nt_quoting: dict[str, str] = {}
         self.nt_last: dict[str, tuple] = {}
         self.nt_rolled: dict[str, dict] = {}
+        self.trade_quoted: set[str] = set()       # the chart futures' quotes that come from their trades (quote_from_trades)
+        self.quote_old_tick: dict[str, Tick | None] = {}   # root -> its last trade of the contract before the one on now
         self.quote_skipped: dict[str, dict] = {}
         self.old_names = self._old_names()   # symbol -> its stored contract, perhaps in the IBKR plugin's old naming
         self.gapfill = GapFill(self)
@@ -980,12 +983,15 @@ class Market:
         round does)."""
         key = f"{root}1!"
         shown = self.quotes.get(key)
+        if rolled:
+            self.quote_old_tick[root] = self.last_tick.get(root)   # of the old contract: no quote of the new one (quote_from_trades)
         if shown is not None and (rolled or not renamed and shown.get("contract")
                                   and not wl.same_contract(shown["contract"], contract)):
             self.quotes[key] = {"s": key, "last": None, "prev": None, "chg": None, "pct": None, "vol": None, "ts": 0,
                                 "src": None, "rt": None, "contract": contract, "chart": contract}
             self.quotes_dirty.add(key)
             self.quote_from.pop(key, None)
+            self.trade_quoted.discard(key)
         self.quote_skipped.pop(key, None)
         if rolled and root not in self.trade_owner:   # NinjaTrader charts it: its quote of the old contract
             old = self.nt_last.pop(root, None)
@@ -1097,7 +1103,13 @@ class Market:
         now = now_ms()
         ts = min(at or now, now)
         shown = self.quotes.get(symbol)
-        if shown is not None and shown.get("src") != source and at and ts < shown.get("ts", 0):
+        vol = volume if volume is not None and volume == volume and volume >= 0 else None
+        traded = symbol in self.trade_quoted
+        if shown is not None and (traded or shown.get("src") != source) and at and ts < shown.get("ts", 0):
+            if traded:   # its trades quote it: they know no previous close and no day's volume, this one does
+                ref, good = self._settled(symbol, root, now), prev_close is not None and prev_close == prev_close and prev_close != 0
+                self._show_quote(symbol, root, shown["last"], ref["price"] if ref else prev_close if good else shown.get("prev"),
+                                 shown.get("vol") if vol is None else vol, shown["ts"], shown["src"], shown["rt"], ref, contract)
             return   # older than another source's price shown: Yahoo's futures, 10 minutes behind, filling in when
                      # NinjaTrader's quotes stop at the close, never put back a price from before it
         held = self.quote_from.get(symbol)
@@ -1107,27 +1119,56 @@ class Market:
         prev = prev_close if prev_close is not None and prev_close == prev_close else None
         if prev == 0 and source not in ("fred", "eia", "data"):   # a series' 0 is a value (FRED:USREC); a price's is none
             prev = None
-        try:   # a future: from its latest settlement until the next one; a stock never from its root's (ZS from ZS1!'s)
-            ref = self.settlements.reference(root, now) if root else None
-        except Exception as e:   # not saved (a full disk): the feed's previous close, and the feed carries on
-            log.warning("%s settlement not worked out: %s", symbol, e)
-            ref = None
+        ref = self._settled(symbol, root, now)   # a future: from its latest settlement until the next one
         if ref:
             prev = ref["price"]
         elif root is None and source not in ("fred", "eia", "data", "sim"):
             prev = self._close_for(symbol, prev, ts)
-        chg = last - prev if prev is not None else None   # pct of prev's size: from below 0 (NFCI), a rise is up
-        vol = volume if volume is not None and volume == volume and volume >= 0 else None
-        self.quotes[symbol] = {"s": symbol, "last": last, "prev": prev, "chg": chg,
-                               "pct": chg / abs(prev) * 100 if prev else None, "vol": vol, "ts": ts, "src": source,
-                               "rt": self._rt(source, at, now), **({"settle_t": ref["t"]} if ref else {}),
-                               **({"dec": self.quote_dec[root]} if root in self.quote_dec else {}),
-                               **({"contract": contract} if root and contract else {}),
-                               **({"chart": self.contracts.get(root)} if charted else {})}
-        self.quotes_dirty.add(symbol)
+        self._show_quote(symbol, root, last, prev, vol, ts, source, self._rt(source, at, now), ref, contract)
+        self.trade_quoted.discard(symbol)
         self.quote_skipped.get(symbol, {}).pop(source, None)
         if symbol in self.free_alerts.keys:   # a price alert on it (or on a formula with it): checked as heard, not at
             self.free_alerts.moved(symbol, now)   # the quote's own time (a series' observation date, weeks old)
+
+    def _settled(self, symbol: str, root: str | None, now: int) -> dict | None:
+        """A future's settlement its change is from at `now`; None: not known, or no future (a stock never has its root's:
+        ZS from ZS1!'s)."""
+        try:
+            return self.settlements.reference(root, now) if root else None
+        except Exception as e:   # not saved (a full disk): the feed's previous close, and the feed carries on
+            log.warning("%s settlement not worked out: %s", symbol, e)
+            return None
+
+    def _show_quote(self, symbol: str, root: str | None, last: float, prev: float | None, vol: float | None, ts: int,
+                    source: str, rt: str, ref: dict | None, contract: str | None):
+        chg = last - prev if prev is not None else None   # pct of prev's size: from below 0 (NFCI), a rise is up
+        self.quotes[symbol] = {"s": symbol, "last": last, "prev": prev, "chg": chg,
+                               "pct": chg / abs(prev) * 100 if prev else None, "vol": vol, "ts": ts, "src": source,
+                               "rt": rt, **({"settle_t": ref["t"]} if ref else {}),
+                               **({"dec": self.quote_dec[root]} if root in self.quote_dec else {}),
+                               **({"contract": contract} if root and contract else {}),
+                               **({"chart": self.contracts.get(root)} if root in self.instruments else {})}
+        self.quotes_dirty.add(symbol)
+
+    def quote_from_trades(self, now: int | None = None):
+        """A chart future's quote never stays behind its own trades. NinjaTrader's Q lines and IBKR's quotes keep up with
+        them and are left alone. When neither comes for a future (the add-on sends no Q line of one whose prior close
+        NinjaTrader has not given it), Yahoo's fills in, 10 to 15 minutes old, on a chart whose trades arrive: the
+        watchlist showed that price, and whatever goes by a quote's time took the market's price for an old one. Its last
+        trade is then its quote, as long as trades come; the change stays from the settlement, else from the quote's
+        previous close (on_quote). Never the last trade of the contract before a roll."""
+        now = now_ms() if now is None else now
+        for root, tk in list(self.last_tick.items()):
+            if root not in self.instruments or now - tk.ts > QUOTE_HOLD_MS or self.quote_old_tick.get(root) is tk:
+                continue
+            key = f"{root}1!"
+            q, ts = self.quotes.get(key) or {}, min(tk.ts, now)
+            if ts - (q.get("ts") or 0) <= (0 if key in self.trade_quoted else BEHIND_TRADES_MS):
+                continue
+            ref, source = self._settled(key, root, now), self.trade_owner.get(root, "ninjatrader")
+            self._show_quote(key, root, tk.price, ref["price"] if ref else q.get("prev"), q.get("vol"), ts, source,
+                             self._rt(source, ts, now), ref, self.contracts.get(root))
+            self.trade_quoted.add(key)
 
     def _nt_numbers(self, root: str, last: float, prev_close: float | None) -> tuple:
         """A Q line of a chart future NinjaTrader supplies: (last, prior close) as they count for the contract on now.
@@ -1678,9 +1719,14 @@ class Market:
             await asyncio.sleep(CLIENT_FLUSH_S)
             n += 1
             quotes = None
-            if n % QUOTES_EVERY == 0 and self.quotes_dirty:
-                quotes = [self.quotes[s] for s in self.quotes_dirty]
-                self.quotes_dirty.clear()
+            if n % QUOTES_EVERY == 0:
+                try:
+                    self.quote_from_trades()
+                except Exception:   # the bars and the other quotes go out all the same
+                    log.exception("quotes from trades not worked out")
+                if self.quotes_dirty:
+                    quotes = [self.quotes[s] for s in self.quotes_dirty]
+                    self.quotes_dirty.clear()
             tape = {sym: sweeps(ticks) for sym, ticks in self.tape_buf.items() if ticks}
             self.tape_buf.clear()
             for sym, trades in tape.items():   # a sweep's price on the tick, as /api/trades (so a reload) shows it
