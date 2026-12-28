@@ -4,7 +4,8 @@ opening millisecond the bars before it took (`pre`), and the chart sends that wi
 bar's refresh, the refetch after a close and a view's left edge get each bar's own trades."""
 import json
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from chartsrv import sessions
 from chartsrv.bars import make_series, parse_spec
@@ -12,10 +13,13 @@ from chartsrv.models import Tick
 from test_hunt_web_chart import FP_JS, app_client, ct_ms, needs_node, run_app  # noqa: F401  (app_client: the app, as a fixture)
 
 
-def _morning() -> int:
-    """09:00 CT on a weekday a day or more back: the chart reads no footprint for a span over 8 days to now."""
-    day = datetime.now(sessions.CT).date() - timedelta(days=1)
-    while day.weekday() >= 5:
+def _morning(today: date | None = None) -> int:
+    """09:00 CT on a weekday a day or more back, no holiday (its bars are cut at the close before it): the chart reads no
+    footprint for a span over 8 days to now."""
+    cal = json.loads((Path(__file__).resolve().parents[2] / "config" / "holidays.json").read_text())
+    off = {date.fromisoformat(d["date"]) for d in cal["days"]}
+    day = (today or datetime.now(sessions.CT).date()) - timedelta(days=1)
+    while day.weekday() >= 5 or day in off:
         day -= timedelta(days=1)
     return ct_ms(day.year, day.month, day.day, 9, 0)
 
