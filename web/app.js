@@ -9174,7 +9174,9 @@ function ask({ title, value = '', ok = 'OK', message = '', input = true, danger 
     $('#ask-msg').textContent = message;
     $('#ask-msg').hidden = !message;
     $('#ask-combo').hidden = !input;
-    inp.type = type;   // 'datetime-local' for Go to date
+    inp.type = type === 'password' ? SECRET_TYPE : type;   // 'datetime-local' for Go to date
+    inp.classList.toggle('secret', type === 'password');   // a webhook (cnSecret)
+    inp.spellcheck = type !== 'password';
     inp.value = value;
     inp.placeholder = placeholder;
     inp.maxLength = maxLength;   // by default what a template's name keeps
@@ -11249,6 +11251,15 @@ function cnEl(tag, props = {}, ...kids) {
   e.append(...kids.filter((k) => k !== null && k !== undefined && k !== false));
   return e;
 }
+// A key, webhook or token being typed: dots, as a password's, but no password field. The browser takes any password field
+// for a sign-in: it offered to save the key, with the port typed above it or the symbol typed next as its username ("Save
+// your password?" for a stock in Edge). Only the sign-in and the setup guide's password are ones, each in a form with its username.
+const SECRET_TYPE = globalThis.CSS?.supports?.('-webkit-text-security', 'disc') ? 'text' : 'password';
+function cnSecret(props = {}) {
+  const e = cnEl('input', { type: SECRET_TYPE, className: 'secret', autocomplete: 'off', spellcheck: false, ...props });
+  for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['writingsuggestions', 'false']]) e.setAttribute(k, v);   // typed as it is
+  return e;
+}
 async function cnOpen() {
   $('#cn-dlg').hidden = false;
   try { cnRender((await api('GET', '/api/connections')).connections); } catch (e) { fail(e); }
@@ -11385,7 +11396,7 @@ function cnCard(c, draft = false) {
       input = cnEl('input', { type: 'checkbox', checked: !!f.value });
     } else if (f.type === 'secret') {
       const where = f.source === 'app' ? 'saved here' : f.source === '.env' ? 'from .env' : '';
-      input = cnEl('input', { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: f.set ? `set (${where}) · paste to replace` : 'not set' });
+      input = cnSecret({ placeholder: f.set ? `set (${where}) · paste to replace` : 'not set' });
       if (f.set && !draft) extra.push(cnEl('button', { type: 'button', className: 'link', textContent: 'Clear', title: 'No value, whatever .env says',
         onclick: () => cnSave(c.id, { [f.key]: '' }) }));
       if (f.saved && f.env) extra.push(cnEl('button', { type: 'button', className: 'link', textContent: 'Use .env', title: "Forget the one saved here; .env's applies",
@@ -11761,7 +11772,9 @@ function setupShow(st) {
       } else {
         const pw = (label, auto) => cnEl('input', { type: 'password', autocomplete: auto, placeholder: label, 'aria-label': label });
         const a = pw('Password (8+ characters)', 'new-password'), b = pw('The same again', 'new-password');
-        body.append(p('Each phone and PC signs in once and stays signed in. Until a password is set, only this PC can open the app: your phone through Tailscale waits for it.'), a, b);
+        body.append(p('Each phone and PC signs in once and stays signed in. Until a password is set, only this PC can open the app: your phone through Tailscale waits for it.'),
+          cnEl('form', { onsubmit: (e) => e.preventDefault() },
+            cnEl('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'Tatanka Charts', hidden: true }), a, b));   // as #login-form's
         const set = async () => {
           if (a.value.length < 8) { msg.className = 'cn-msg bad'; msg.textContent = 'At least 8 characters'; return; }
           if (a.value !== b.value) { msg.className = 'cn-msg bad'; msg.textContent = "The two don't match"; return; }
@@ -11800,7 +11813,7 @@ function setupShow(st) {
       ft.append(btn('Back', () => go(2)), btn('Open Connections', () => { finish(); cnOpen(); }), btn('Finish', finish, true));
     }
     dlg.replaceChildren(cnEl('div', { className: 'sheet setup' }, dots, body, cnEl('div', { className: 'setup-row' }, msg), ft));
-    dlg.querySelector('input, .setup-ft .primary')?.focus();
+    dlg.querySelector('input:not([hidden]), .setup-ft .primary')?.focus();
   }
   render();
 }
@@ -11808,7 +11821,7 @@ function loginPart(c) {
   const box = cnEl('div', { className: 'cn-push' });
   const msg = cnEl('span', { className: 'cn-msg' });
   const say = (text, ok) => { msg.className = `cn-msg ${ok ? 'ok' : 'bad'}`; msg.textContent = text; };
-  const pw = (label, auto) => cnEl('input', { type: 'password', autocomplete: auto, placeholder: label, 'aria-label': label });
+  const pw = (label) => cnSecret({ placeholder: label, 'aria-label': label });   // (the browser keeps the password at the sign-in)
   const refresh = async (note) => {
     const fresh = (await api('GET', '/api/connections')).connections.find((x) => x.id === 'login');
     if (!fresh) return;
@@ -11817,7 +11830,7 @@ function loginPart(c) {
     if (note) { const m = card.querySelector('.cn-msg'); m.className = 'cn-msg ok'; m.textContent = note; }
   };
   const row = (label, input) => cnEl('label', { className: 'cn-fld' }, cnEl('span', { textContent: label }), cnEl('span', { className: 'cn-in' }, input));
-  const cur = pw('Current password', 'current-password'), nw = pw('New password (8+ characters)', 'new-password'), again = pw('The same again', 'new-password');
+  const cur = pw('Current password'), nw = pw('New password (8+ characters)'), again = pw('The same again');
   const setIt = async (body, note) => {   // push: this device's app notifications stay (with login off, the server can't tell them)
     const push = await pushEndpoint();
     try { await api('PUT', '/api/auth/password', { ...body, label: deviceLabel(), ...(push ? { push } : {}) }); await refresh(note); } catch (e) { say(e.message, false); }
