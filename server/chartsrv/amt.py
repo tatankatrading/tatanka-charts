@@ -323,6 +323,10 @@ DEFAULTS = {
 class Settings:
     """The C# Settings class: every default above, overridable by name."""
 
+    # Tatanka Charts addition (not in NinjaTrader v1.2.4), switched on by the hub, not a setting: a market whose ticks are
+    # finer than Row Size's 0.25 gets profile rows on its own tick (Engine.FineRows). Off: rows as NinjaTrader's.
+    TickRows = False
+
     def __init__(self, overrides: dict | None = None):
         self.__dict__.update(DEFAULTS)
         for k, v in (overrides or {}).items():
@@ -465,19 +469,22 @@ class ProfileStats:
 
 
 class Profile:
-    __slots__ = ("Step", "Limit", "Rows", "insertion", "PrunedRows")
+    # Fine: rows on a market's own tick (Engine.FineRows). A bar of over 200 rows then fills them all, not its lowest 200
+    # (CL's 0.01 rows: a $2 bar), and the POC, VAH and VAL are prices without floating point noise (70.10, not
+    # 70.10000000000001, which a bar with its high at 70.10 would never have touched).
+    __slots__ = ("Step", "Limit", "Rows", "insertion", "PrunedRows", "Fine")
 
-    def __init__(self, step: float, limit: int):
+    def __init__(self, step: float, limit: int, fine: bool = False):
         if step <= 0:
             raise ValueError("Profile row size must be positive")
-        self.Step, self.Limit = step, max(1, limit)
+        self.Step, self.Limit, self.Fine = step, max(1, limit), fine
         self.Rows: dict[int, float] = {}
         self.insertion: deque[int] = deque()
         self.PrunedRows = 0
 
     def Clone(self):
         p = Profile.__new__(Profile)
-        p.Step, p.Limit, p.PrunedRows = self.Step, self.Limit, self.PrunedRows
+        p.Step, p.Limit, p.PrunedRows, p.Fine = self.Step, self.Limit, self.PrunedRows, self.Fine
         p.Rows, p.insertion = dict(self.Rows), deque(self.insertion)
         return p
 
@@ -510,7 +517,7 @@ class Profile:
     def Add(self, b: Bar, capped: bool):
         lo, hi = bin_(b.Low, self.Step), bin_(b.High, self.Step)
         count = max(1, hi - lo)
-        if capped:
+        if capped and not self.Fine:
             count = min(200, count)
         per = max(0.0, b.Volume) / count
         skip = max(0, count - self.Limit)
@@ -552,6 +559,8 @@ class Profile:
                 dn -= 1
                 area += rows[keys[dn]]
         s.Poc, s.Vah, s.Val = poc * self.Step, keys[up] * self.Step, keys[dn] * self.Step
+        if self.Fine:
+            s.Poc, s.Vah, s.Val = round(s.Poc, 10), round(s.Vah, 10), round(s.Val, 10)
         return s
 
 
@@ -822,14 +831,13 @@ class Engine:
         self.S, self.Root, self.Tick, self.Minutes = s, root, tick, minutes
         self.Step = auto_tick(root, tick, initial_close) if s.tick_auto else s.tick_manual_val
         self.rowMult = row_mult(s.row_scale, initial_close, self.Step)
-        lim = s.MaxProfileRows
-        self.main = Profile(self.RowStep(self.rowMult), lim)
-        self.day = Profile(self.ValueStep(self.rowMult), lim)
-        self.macro = Profile(self.ValueStep(self.rowMult), lim)
-        self.nd = Profile(self.NakedStep(self.rowMult), lim)
-        self.nw = Profile(self.NakedStep(self.rowMult), lim)
-        self.nm = Profile(self.NakedStep(self.rowMult), lim)
-        self.mm = Profile(self.RowStep(self.rowMult), lim)   # the month's minutes: the prior month's value when complete
+        self.main = self.NewProfile(self.RowStep(self.rowMult))
+        self.day = self.NewProfile(self.ValueStep(self.rowMult))
+        self.macro = self.NewProfile(self.ValueStep(self.rowMult))
+        self.nd = self.NewProfile(self.NakedStep(self.rowMult))
+        self.nw = self.NewProfile(self.NakedStep(self.rowMult))
+        self.nm = self.NewProfile(self.NakedStep(self.rowMult))
+        self.mm = self.NewProfile(self.RowStep(self.rowMult))   # the month's minutes: the prior month's value when complete
         self.pmMinutes = DMIN                                # the month whose value came from them
         self.spStep = self.BlockStep(self.rowMult)
         self.Levels: list[Level] = parse_levels(s.lvl_text)[0]
@@ -897,8 +905,26 @@ class Engine:
         self.pwFill = self.pmFill = DMIN
 
     # row sizes
+    def FineRows(self) -> bool:
+        """Tatanka Charts addition (Settings.TickRows; not in NinjaTrader v1.2.4): whether the profiles' rows go down to
+        the instrument's own tick. Row Size's 0.25 is ES's tick: as a floor it made CL's rows 25 ticks tall (0.0035% of
+        its price, what Auto aims at, is one tick), RTY's 2 or 3 in turn, and put a day of NG, HG or 6E in a row or two.
+        So where the Toolkit's tick (Step) is finer than that, and anywhere a Row Size under 0.25 is typed."""
+        S, least = self.S, DEFAULTS["mvp_row_size"]
+        return S.TickRows and (self.Step < least or S.mvp_row_size < least)
+
     def RowStep(self, mult):
-        return max(self.Step * mult, self.S.mvp_row_size)
+        S = self.S
+        if self.FineRows():
+            tick = self.Tick if S.tick_auto and 0 < self.Tick < self.Step else self.Step
+            rows = max(1, mult)   # Profile Row Scale's ticks per row, or Row Size's when it is typed and more
+            if S.mvp_row_size != DEFAULTS["mvp_row_size"]:
+                rows = max(rows, math.ceil(round(S.mvp_row_size / tick, 6)))   # whole ticks: every row holds as many
+            return round(tick * rows, 10)
+        return max(self.Step * mult, S.mvp_row_size)
+
+    def NewProfile(self, step: float) -> Profile:
+        return Profile(step, self.S.MaxProfileRows, self.FineRows())
 
     def ValueStep(self, mult):
         """The prior day's and month's rows: the drawn profile's (GC's 0.25 Row Size is 0.5 rows there: on 0.1 ticks)."""
@@ -1113,7 +1139,7 @@ class Engine:
             if self.macroKey != DMIN and self.macroFull and self.macroKey != self.pmMinutes:
                 self.prevMonth = self.macro.Stats(self.S.mvp_val_pct)
             self.macroFull = self.macroKey != DMIN
-            self.macro = Profile(self.ValueStep(row_mult(self.S.row_scale, lastPrice, self.Step)), self.S.MaxProfileRows)
+            self.macro = self.NewProfile(self.ValueStep(row_mult(self.S.row_scale, lastPrice, self.Step)))
             self.macroKey = key
 
     def Process(self, b: Bar, subbars: list[Bar] | None, daily: DailyValue | None, visuals: bool = True,
@@ -1138,7 +1164,6 @@ class Engine:
         table = self.Ins(b.Start, S.tbl_session)
         spikeWindow = self.Ins(b.Start, S.spikeTimeRange)
         spSession = self.Ins(b.Start, S.sp_rth_session)
-        lim = S.MaxProfileRows
         # The value area's session just closed (or a new trade date began on an RTH-only chart): the prior day's value
         # and its drawn profile are the closed session's from here, from its trades when they are worked out (v1.2.2).
         if self.Was(S.cc_sess_def) and (newDay or not self.Ins(b.Start, S.cc_sess_def)) and self.dayFull and self.day.Rows:
@@ -1153,9 +1178,9 @@ class Engine:
                 self.pdH, self.pdL = self.tradeH, self.tradeL
             self.NakedRoll(self.nd, "Daily", self.dayFull, S.npoc_d_show, S.npoc_w_d, b.Start)
             self.dayFull = self.td != DMIN or minute_of(b.Start) == 1020
-            self.day = Profile(self.ValueStep(self.rowMult), lim)
+            self.day = self.NewProfile(self.ValueStep(self.rowMult))
             self.vaFirst = self.vaEnd = DMIN
-            self.nd = Profile(self.NakedStep(self.rowMult), lim)
+            self.nd = self.NewProfile(self.NakedStep(self.rowMult))
             self.td, self.dayStart, self.tradeH, self.tradeL = d, b.Start, b.High, b.Low
             self.rule, self.vaEntry, self.rthO = False, None, NAN
             self.contextHlc = self.contextVol = 0.0
@@ -1174,7 +1199,7 @@ class Engine:
             sunday_open = self.WeekFirstOpen(b.Start)   # a week's first open
             self.weekFull = self.week != DMIN or sunday_open
             self.week, self.weekStart, self.weekH, self.weekL = w, b.Start, b.High, b.Low
-            self.nw = Profile(self.NakedStep(self.rowMult), lim)
+            self.nw = self.NewProfile(self.NakedStep(self.rowMult))
             self.weekOpen = b.Open if sunday_open else NAN
         else:
             self.weekH, self.weekL = _max(self.weekH, b.High), _min(self.weekL, b.Low)
@@ -1190,8 +1215,8 @@ class Engine:
             self.NakedRoll(self.nm, "Monthly", self.monthFull, S.npoc_m_show, S.npoc_w_m, b.Start)
             self.monthFull = self.month != DMIN
             self.month, self.monthStart, self.monthH, self.monthL = m, b.Start, b.High, b.Low
-            self.nm = Profile(self.NakedStep(self.rowMult), lim)
-            self.mm = Profile(self.RowStep(self.rowMult), lim)
+            self.nm = self.NewProfile(self.NakedStep(self.rowMult))
+            self.mm = self.NewProfile(self.RowStep(self.rowMult))
         else:
             self.monthH, self.monthL = _max(self.monthH, b.High), _min(self.monthL, b.Low)
         if newDay and self.DailyHL is not None:
@@ -1315,7 +1340,7 @@ class Engine:
                                                  b.Start, b.Index))
                 if len(self.profiles) > 12:
                     del self.profiles[0]
-            self.main = Profile(self.RowStep(self.rowMult), lim)
+            self.main = self.NewProfile(self.RowStep(self.rowMult))
             self.mainKey, self.mainStart, self.mainStats = pk, b.Start, None
         # Prior-day value is built from the RTH session for VA only (08:30-15:00 CT by default).
         # the current Session or Weekly profile from its minutes' trades where they are known; a bar with none keeps

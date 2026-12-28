@@ -52,7 +52,7 @@ def test_a_plain_trade():
                           "qty": 1, "side": 1, "order_id": "101", "name": "Limit", "day": D, "line": 2, "cum": 1}
     assert [(p["ts"], p["qty"], p["why"]) for p in r.points] == [(ct(D, "09:31:05") - 1, 0, "start"), (ct(D, "09:40:12"), 0, "flat")]
     got = trades(*rows(r))
-    assert short(got) == [plain("long", 2, 6900.0, 6904.0, 37.60)] and got[0]["gross"] == 40.0 and got[0]["commission"] == 2.4
+    assert short(got) == [plain("long", 2, 6900.0, 6904.0, 37.32)] and got[0]["gross"] == 40.0 and got[0]["commission"] == 2.68
     assert not r.bad and not r.other and r.repeats == 0 and r.checks == {A: [1, 0]} and r.accounts == {A}
 
 
@@ -67,32 +67,32 @@ def test_b_the_price_column_is_the_average():
     assert read(lines).votes == [1, 0] and jl.finding([[1, 0]]) == "average"
     r = read(lines, column="average")
     assert signed(r) == [(1, 6900.0), (1, 6900.25), (-2, 6901.0)] and r.fills[1]["ts"] == ct(D, "10:00:00") + 1
-    assert short(trades(*rows(r))) == [plain("long", 2, 6900.125, 6901.0, 6.35)]
+    assert short(trades(*rows(r))) == [plain("long", 2, 6900.125, 6901.0, 6.07)]
 
 
 def test_c_in_and_out_within_a_second():
     r = read([O("11:00:05", "z9", "Buy", 1, 1, "6900.00"), O("11:00:05", "a1", "Sell", 1, 1, "6900.50")])
     assert [f["ts"] - ct(D, "11:00:05") for f in r.fills] == [0, 1]
-    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6900.5, 1.30)]
+    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6900.5, 1.16)]
 
 
 def test_d_the_position_line_first():
     r = read([P("12:00:00", "Long", 1, "6900.00"), O("12:00:01", 5, "Buy", 1, 1, "6900.00"), P("12:03:00", "", 0), O("12:03:00", 6, "Sell", 1, 1, "6902.00")])
-    assert [p["why"] for p in r.points] == ["start", "flat"] and short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6902.0, 8.80)]
+    assert [p["why"] for p in r.points] == ["start", "flat"] and short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6902.0, 8.66)]
 
 
 def test_e_a_stop_filled_while_jigsaw_was_closed():
     r = read([O("13:00:00", 20, "Buy", 1, 1, "6900.00"), P("13:00:00", "Long", 1, "6900.00"),
               O("14:10:00", 21, "Buy", 1, 1, "6890.00"), P("14:10:00", "Long", 1, "6890.00"), O("14:20:00", 22, "Sell", 1, 1, "6893.00"), P("14:20:00", "", 0)])
     assert [(p["ts"], p["qty"], p["why"]) for p in r.points] == [(ct(D, "13:00:00") - 1, 0, "start"), (ct(D, "14:10:00") - 1, 0, "before"), (ct(D, "14:20:00"), 0, "flat")]
-    assert short(trades(*rows(r))) == [("long", 1, 6900.0, None, None, False, True, False), plain("long", 1, 6890.0, 6893.0, 13.80)]
+    assert short(trades(*rows(r))) == [("long", 1, 6900.0, None, None, False, True, False), plain("long", 1, 6890.0, 6893.0, 13.66)]
 
 
 def test_f_held_before_the_first_log():
     r = read([P("08:00:00", "Short", 1, "6910.00"), O("08:30:00", 30, "Buy", 1, 1, "6905.00"), P("08:30:00", "", 0)])
     got = trades(*rows(r))
     assert [(p["qty"], p["avg_price"], p["why"]) for p in r.points][0] == (-1, 6910.0, "position")
-    assert short(got) == [("short", 1, 6910.0, 6905.0, 24.40, False, False, True)] and got[0]["gross"] == 25.0 and got[0]["commission"] == .6
+    assert short(got) == [("short", 1, 6910.0, 6905.0, 24.33, False, False, True)] and got[0]["gross"] == 25.0 and got[0]["commission"] == .67
 
 
 def test_g_cancelled_with_a_part_filled():
@@ -117,21 +117,21 @@ def test_i_an_order_written_again_is_no_fill_however_old(day):
     later = [O("07:30:00", 101, "Buy", 1, 1, "6900.00", day=day), O("09:00:00", 201, "Sell", 1, 1, "6950.00", day=day), P("09:00:00", "Short", 1, "6950.00", day=day),
              O("09:10:00", 202, "Buy", 1, 1, "6948.00", day=day), P("09:10:00", "", 0, day=day)]
     r = read(later, day, read(first, "2026-12-24"))
-    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6904.0, 18.80), plain("short", 1, 6950.0, 6948.0, 8.80)] and r.repeats == 1
+    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6904.0, 18.66), plain("short", 1, 6950.0, 6948.0, 8.66)] and r.repeats == 1
 
 
 def test_j_an_id_used_again_on_the_other_side():
     two = [("Buy", "6900.00"), ("Sell", "6902.00")]
     r = read([O("09:00:00", 5, *two[0][:1], 1, 1, two[0][1]), O("09:10:00", 5, "Sell", 1, 1, "6902.00"), *(O("09:20:00", 5, s, 1, 1, px) for s, px in two)])
     assert signed(r) == [(1, 6900.0), (-1, 6902.0)] and r.repeats == 2 and r.fills[1]["exec_id"] == "jig:2026-12-22:5:1~2"
-    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6902.0, 8.80)]
+    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6902.0, 8.66)]
 
 
 def test_j2_an_id_used_again_on_the_same_side_is_put_right_by_the_position():
     r = read([O("09:00:00", 1, "Buy", 1, 1, "6900.00"), P("09:00:00", "Long", 1, "6900.00"), O("09:05:00", 2, "Sell", 1, 1, "6901.00"), P("09:05:00", "", 0),
               O("11:00:00", 1, "Buy", 1, 1, "6910.00"), P("11:00:00", "Long", 1, "6910.00"), O("11:05:00", 3, "Sell", 1, 1, "6912.00"), P("11:05:00", "", 0)])
     assert [(p["ts"], p["qty"], p["avg_price"]) for p in told(r.points)][1] == (ct(D, "11:00:00"), 1, 6910.0)
-    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6901.0, 3.80), ("long", 1, 6910.0, 6912.0, 9.40, False, False, True)]
+    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6901.0, 3.66), ("long", 1, 6910.0, 6912.0, 9.33, False, False, True)]
 
 
 @pytest.mark.parametrize("every", [1, 10])
@@ -139,15 +139,15 @@ def test_k_a_position_line_every_second_does_not_put_it_off(every):
     beat = [P(hms(9 * 3600 + 1800 + i), "Long", 1, "6900.00") for i in range(0, 120, every)]
     r = read([*beat, O("09:32:00", 9, "Sell", 1, 1, "6910.00"), P("09:32:00", "", 0), *(P(f"09:32:{i:02d}", "", 0) for i in range(1, 30, every))])
     assert [(p["ts"], p["qty"]) for p in r.points] == [(ct(D, "09:30:00"), 1), (ct(D, "09:32:00"), 0)]
-    assert short(trades(*rows(r))) == [("long", 1, 6900.0, 6910.0, 49.40, False, False, True)]
+    assert short(trades(*rows(r))) == [("long", 1, 6900.0, 6910.0, 49.33, False, False, True)]
 
 
 def test_l_an_average_that_lands_on_the_tick():
     lines = [O("10:00:00", 7, "Buy", 5, 4, "6900.00"), O("10:00:01", 7, "Buy", 5, 5, "6900.25"), P("10:00:01", "Long", 5, "6900.25"),
              O("10:05:00", 8, "Sell", 5, 5, "6902.00"), P("10:05:00", "", 0)]
     a, b = read(lines, column="average"), read(lines)
-    assert a.fills[1]["price"] == 6901.25 and short(trades(*rows(a))) == [plain("long", 5, 6900.25, 6902.0, 37.75)] and a.checks == {A: [1, 0]}
-    assert b.fills[1]["price"] == 6900.25 and short(trades(*rows(b))) == [plain("long", 5, 6900.05, 6902.0, 42.75)] and b.checks == {A: [0, 1]}
+    assert a.fills[1]["price"] == 6901.25 and short(trades(*rows(a))) == [plain("long", 5, 6900.25, 6902.0, 37.05)] and a.checks == {A: [1, 0]}
+    assert b.fills[1]["price"] == 6900.25 and short(trades(*rows(b))) == [plain("long", 5, 6900.05, 6902.0, 42.05)] and b.checks == {A: [0, 1]}
     assert a.votes == b.votes == [0, 0]
 
 
@@ -165,7 +165,7 @@ def test_n_a_position_line_alone_shows_after_ten_seconds_and_goes_again():
     r.clock = 16_000
     for n, x in enumerate([O("09:00:00", 1, "Buy", 1, 1, "6900.00"), O("09:05:00", 2, "Sell", 1, 1, "6904.00"), P("09:05:00", "", 0)], 2):
         r.line(x, D, n)
-    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6904.0, 18.80)]
+    assert short(trades(*rows(r))) == [plain("long", 1, 6900.0, 6904.0, 18.66)]
 
 
 O_DAY1 = [O("09:00:00", 1, "Buy", 1, 1, "6900.00"), P("09:00:00", "Long", 1, "6900.00"), O("10:00:00", 2, "Buy", 1, 1, "6880.00"), P("10:00:00", "Long", 1, "6880.00"),
@@ -187,8 +187,8 @@ def test_o_an_account_ninjatrader_reports_only_from_the_second_day():
     assert [(p["why"], p["ts"]) for p in keep if p["why"] not in jl.AGREES] == [("before", ct(D, "10:00:00") - 1)] and len(keep) == 4
     base = {"account": A, "symbol": "MES", "contract": C, "avg_price": 6895.0}
     assert short(trades(nt + left, [{**base, **p} for p in theirs] + keep)) == [
-        ("long", 1, 6900.0, None, None, False, True, False), plain("long", 1, 6880.0, 6884.0, 18.80), plain("short", 1, 6890.0, 6886.0, 18.80),
-        plain("long", 1, 6895.0, 6897.0, 8.80)]
+        ("long", 1, 6900.0, None, None, False, True, False), plain("long", 1, 6880.0, 6884.0, 18.66), plain("short", 1, 6890.0, 6886.0, 18.66),
+        plain("long", 1, 6895.0, 6897.0, 8.66)]
 
 
 def test_q_a_position_ends_with_its_contract():
@@ -319,7 +319,7 @@ ENTRY = [O("09:00:00", 1, "Buy", 1, 1, "6900.00"), P("09:00:00", "Long", 1, "690
 def test_put_right_after_five_seconds():
     """Flat is said and the exit is not in the log: 4.999 s later the line may still come, 5 s later it is missing."""
     late = lambda t: read([*ENTRY, P("09:10:00", "", 0), O(t, 2, "Sell", 1, 1, "6904.00")])
-    assert [p["why"] for p in late("09:10:04.999").points] == ["start", "flat"] and short(trades(*rows(late("09:10:04.999")))) == [plain("long", 1, 6900.0, 6904.0, 18.80)]
+    assert [p["why"] for p in late("09:10:04.999").points] == ["start", "flat"] and short(trades(*rows(late("09:10:04.999")))) == [plain("long", 1, 6900.0, 6904.0, 18.66)]
     r = late("09:10:05.000")
     assert [(p["ts"], p["why"]) for p in told(r.points)] == [(ct(D, "09:10:00"), "position")]
     assert short(trades(*rows(r))) == [("long", 1, 6900.0, None, None, False, True, False), ("short", 1, 6904.0, None, None, True, False, False)]
@@ -362,7 +362,7 @@ def test_pending_changes_nothing():
 # Lines as Jigsaw writes them, a made-up trade: a short 3 from 6950.50 sold the day before is bought back at 6941.75, the position line
 # (0 left, of a short at 6950.50) just before the fill's; the fill is written twice; then an order placed and cancelled.
 SHAPE = (Path(__file__).parent / "jigsaw_shape.csv").read_text().splitlines()
-SHAPE_DAY, SHORT_3 = "2026-12-17", ("short", 3, 6950.5, 6941.75, 129.45, False, False, True)   # (one side's commission: 131.25 - 1.80)
+SHAPE_DAY, SHORT_3 = "2026-12-17", ("short", 3, 6950.5, 6941.75, 129.24, False, False, True)   # (one side's commission: 131.25 - 2.01)
 
 
 def test_the_logs_shape_alone_is_the_close_of_a_short():
@@ -378,14 +378,14 @@ def test_the_logs_shape_and_the_days_around_it():
     eve = [P("14:00:00.000", "Short", 3, "6950.5", day="2026-12-16"), O("14:00:00.033", "a0", "Sell", 3, 3, "6950.5", day="2026-12-16")]
     eve = [x.replace(A, "100001@Clearing") for x in eve]
     r = read(SHAPE, SHAPE_DAY, read(eve, "2026-12-16"))   # with the day before it: nothing to put right
-    assert [p["why"] for p in rows(r)[1]] == ["start", "flat"] and short(trades(*rows(r))) == [plain("short", 3, 6950.5, 6941.75, 127.65)]
+    assert [p["why"] for p in rows(r)[1]] == ["start", "flat"] and short(trades(*rows(r))) == [plain("short", 3, 6950.5, 6941.75, 127.23)]
     after = [P("09:00:00.000", "Long", 5, "7000"), O("09:00:00.033", "b1", "Buy", 5, 5, "7000"), P("09:10:00.000", "Long", 0, "7000"), O("09:10:00.033", "s1", "Sell", 5, 5, "7001")]
     for quick in (False, True):   # the next trade the next day, or 3 s after
         xs = [x.replace(A, "100001@Clearing") for x in after]
         if quick:
             xs = [x.replace(f"{D} 09:00:00.0", f"{SHAPE_DAY} 10:12:08.0").replace(f"{D} 09:10", f"{SHAPE_DAY} 10:25") for x in xs]
         r = read(xs, SHAPE_DAY if quick else D, read(SHAPE, SHAPE_DAY))
-        assert short(trades(*rows(r))) == [SHORT_3, plain("long", 5, 7000.0, 7001.0, 19.0)], quick
+        assert short(trades(*rows(r))) == [SHORT_3, plain("long", 5, 7000.0, 7001.0, 18.30)], quick
     left = json.loads(json.dumps(read(SHAPE, SHAPE_DAY).left()))   # and one that starts the day after
     r = read([x.replace(A, "100001@Clearing") for x in after], D, jl.Reader(ticks=TICKS, left=left))
     assert [p["why"] for p in r.points] == ["held", "flat", "flat"] and not r.bad
@@ -421,14 +421,14 @@ def test_part_fills_of_what_was_held_are_put_right_once(lines):
     r = read(lines)
     fills, points = rows(r)
     assert [(p["qty"], p["avg_price"], p["why"]) for p in points] == [(5, 6959.0, "held"), (0, 0.0, "flat")] and points[0]["ts"] == fills[0]["ts"] - 1
-    assert short(trades(fills, points)) == [("long", 5, 6959.0, 6965.0, 147.0, False, False, True)]
+    assert short(trades(fills, points)) == [("long", 5, 6959.0, 6965.0, 146.65, False, False, True)]
 
 
 def test_added_to_what_was_held():
     """Long 5 from 6959, 2 more at 6966: the log says long 7 at 6961. Before the 2 it was 5 at 6959."""
     r = read([P("09:00:00.000", "Long", 7, "6961"), O("09:00:00.033", 1, "Buy", 2, 2, "6966"), P("09:20:00.000", "Long", 0, "6961"), O("09:20:00.033", 2, "Sell", 7, 7, "6965")])
     assert [(p["qty"], p["avg_price"], p["why"]) for p in r.points] == [(5, 6959.0, "held"), (0, 0.0, "flat")]
-    assert short(trades(*rows(r))) == [("long", 7, 6961.0, 6965.0, 134.6, False, False, True)]
+    assert short(trades(*rows(r))) == [("long", 7, 6961.0, 6965.0, 133.97, False, False, True)]
 
 
 LONG_6959 = [P("09:00:00.000", "Long", 5, "6959"), O("09:00:00.033", "b1", "Buy", 5, 5, "6959")]
@@ -482,7 +482,7 @@ def test_a_close_over_midnight():
     left = json.loads(json.dumps(first.left()))
     assert len(left) == 1 and read([FLAT]).left() == []   # (kept only where it can matter)
     for r in (read(sale, D2, first), read(sale, D2, jl.Reader(ticks=TICKS, left=left))):
-        assert short(trades(*rows(r))) == [("long", 5, 6959.0, 6965.0, 147.0, False, False, True)] and r.left()[0][2] == -5
+        assert short(trades(*rows(r))) == [("long", 5, 6959.0, 6965.0, 146.65, False, False, True)] and r.left()[0][2] == -5
 
 
 def test_logs_that_begin_in_the_middle_give_the_true_trades():

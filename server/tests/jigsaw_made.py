@@ -5,7 +5,7 @@ from chartsrv import journal
 from chartsrv.jigsaw_log import Reader
 
 TICKS = {"MES": .25, "ES": .25, "MNQ": .25, "NQ": .25, "EP": .25}
-COST, POINT = {"MES": .60, "ES": 2.24}, {"MES": 5.0, "ES": 50.0}   # a side, one contract
+COST, POINT = {"MES": .67, "ES": 2.55}, {"MES": 5.0, "ES": 50.0}   # a side, one contract
 D = "2026-12-22"
 A = "A1@Clearing"
 WEEK = [f"2026-12-{d:02d}" for d in (14, 15, 16, 17, 18, 21, 22)]

@@ -749,6 +749,15 @@ server, so it draws the same lines the NinjaTrader version does and can alert wi
   adjusted for rolls: late in the year the line sits where the year's first contract opened, as a 1D chart shows that
   day, and as the weekly open and the prior day, week and month lines sit at the prices stored (NinjaTrader's *Merge
   non back adjusted*). With neither, no line is drawn and the status says why.
+- **Profile rows on a market's own tick**: a Tatanka Charts addition, not in the NinjaTrader Toolkit v1.2.4. There, *Row
+  Size* (*11. Volume Profile*) is 0.25 or more on every market. That is ES's tick, so CL's rows were 25 ticks tall (a $5
+  week: 20 rows) and a whole day of NG or HG was one or two. Here the default, 0.25, stands for the market's own tick
+  where that is finer: CL and MCL 0.01, NG 0.001, HG 0.0005, SI 0.005, RTY 0.1, the Treasuries and currencies theirs. ES,
+  NQ, YM and GC (0.5) are as before. Another size can be typed, down to one tick (0.05 on CL: 5 ticks a row; 0.1 on GC);
+  it is rounded up to whole ticks. Profile Row Scale's 2x to 100x make rows that many ticks. The naked POCs, the
+  Developing POC, VAH and VAL, and pmPOC, pmVAH and pmVAL sit on these rows, so on those markets they can differ from
+  the NinjaTrader Toolkit's, which sit on its 0.25 rows (CL's POC of the week of Dec 20, 2026: 81.33 on 0.01 rows, 81.25
+  on 0.25 ones). pdPOC, pdVAH and pdVAL of the sessions taken from trades were on one-tick rows already.
 - **Fill From Daily Bars When Minutes Are Short**: a Tatanka Charts addition, not in the NinjaTrader Toolkit v1.2.4,
   in *1. Global Settings*, on by default (off: only the stored minutes, as NinjaTrader v1.2.4). When the stored
   1-minute bars don't cover the whole prior week (the store starts inside it or after it), pwHigh and pwLow come from

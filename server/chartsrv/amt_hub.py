@@ -123,6 +123,14 @@ _TATANKA = [
 SCHEMA = sorted([x for x in SCHEMA if x["name"] != "lvl_text"] + _EXTRA + _TATANKA,
                 key=lambda x: (int(x["group"].split(".")[0]), x["order"], x["name"] != "ProfileTicks"))
 SCHEMA_BY_NAME = {x["name"]: x for x in SCHEMA}
+# Row Size: ES's tick is NinjaTrader's default and its minimum, on every market. Here the default stands for each market's
+# own tick where that is finer, and a size can be typed down to it (amt.Engine.FineRows).
+SCHEMA_BY_NAME["mvp_row_size"].update(
+    min=0.0001,
+    description="Smallest profile row, in price. At 0.25 (the default) a market with finer ticks gets rows of its own tick: "
+                "CL 0.01, NG 0.001, HG 0.0005 (GC stays at 0.5). Type another size to set it yourself, down to one tick: "
+                "0.05 on CL is 5 ticks a row. Profile Row Scale can make rows larger. The rows also place the Developing "
+                "POC, VAH and VAL, the naked POCs and pmPOC, pmVAH and pmVAL. NinjaTrader's are never under 0.25.")
 DEFAULTS = {**amt.DEFAULTS, **EXTRA_DEFAULTS}
 # Never a chart's own, whatever a chart has: where the daily levels come from, and the alerts (one runner per symbol
 # fires them): the Alerts group, each group's own alert switches (Alert 80% Rule Confirmed, Enable Level Alerts, Alert
@@ -587,6 +595,7 @@ class AmtHub:
         for k in ("amt_res_val", "tick_manual_val"):
             if getattr(S, k, tick) < tick:
                 setattr(S, k, tick)
+        S.TickRows = True   # a Tatanka Charts addition: rows on the market's own tick where Row Size's 0.25 is coarser
         return S
 
     def settings_value(self, name: str):

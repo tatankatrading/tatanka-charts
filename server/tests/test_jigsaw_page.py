@@ -88,7 +88,7 @@ def seed(data: Path, docs: Path, now: int) -> dict:
         k += 1
         p = close[at(d, h, m)]
         st.add_fill({"account": "Live-7", "symbol": "MES", "contract": f"MES {con}", "ts": at(d, h, m, 21), "price": p, "qty": 1, "side": side, "point_value": 5.0,
-                     "commission": .6, "exec_id": f"n{k}", "order_id": f"o{k}", "name": "Entry"})
+                     "commission": .67, "exec_id": f"n{k}", "order_id": f"o{k}", "name": "Entry"})
         twin.append(O(f"{h:02d}:{m:02d}:20", f"c{k}", "Buy" if side > 0 else "Sell", 1, 1, f"{p:.2f}", sym=mes, acct="Copy-9@Broker", day=d))
     st.add_fill({"account": "Sim101", "symbol": "ES", "contract": f"ES {con}", "ts": at(d, 9, 50), "price": close[at(d, 9, 50)], "qty": 1, "side": 1, "point_value": 50.0,
                  "commission": 2.0, "exec_id": "s1", "order_id": "s1", "name": "Entry"})

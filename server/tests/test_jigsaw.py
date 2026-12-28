@@ -243,7 +243,7 @@ def _split(n: int, seed: int, folder):
     for accts in (("Sim101", "N2"), ("J1", "J2")):
         pos = {}
         for i in range(n):
-            a, (sym, pv, c) = r.choice(accts), r.choice((("ES", 50.0, 2.24), ("MES", 5.0, .60)))
+            a, (sym, pv, c) = r.choice(accts), r.choice((("ES", 50.0, 2.55), ("MES", 5.0, .67)))
             con, ts, q, sd = f"{sym} 12-26", base + i * r.randrange(1000, 90_000), r.randrange(1, 4), r.choice((1, -1))
             f = (a, f"{a}-{i}", sym, con, ts, 6900 + r.randrange(-80, 80) * .25, q, sd, pv, c * q, f"o{i}", "x")
             one.db.execute(f"INSERT INTO fills VALUES ({','.join('?' * 12)})", f)
@@ -276,7 +276,7 @@ def stand_in(store, cfg):
 
 def test_the_views_answer_as_one_table_would(tmp_path):
     """200 questions of the two tables through the views, and of one table that holds everything."""
-    cost = {"ES": 4.48, "MES": 1.20}
+    cost = {"ES": 5.10, "MES": 1.34}
     for seed in range(8):
         split, one, lo, hi = _split(150, seed, tmp_path)
         stand_in(split, {"on": True, "accounts": {"J1": {"take": True}, "J2": {"take": True}}, "costs": cost})
