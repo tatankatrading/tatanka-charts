@@ -318,7 +318,7 @@ function page({ cell = null, sub = { endpoint: 'https://web.push.apple.com/me' }
     matchMedia: () => ({ matches: false }),
     api: async (method, path, body) => { calls.push([method, path, body]); return answer; },
     cnEl: (tag, props = {}, ...kids) => ({ tag, ...props, kids, append(...more) { kids.push(...more); } }),
-    onMenuPress() {}, ax: { date: { format: () => '' } }, $: () => null };
+    cnSecret: (props) => ({ tag: 'input', ...props }), onMenuPress() {}, ax: { date: { format: () => '' } }, $: () => null };
   c.window = c;
   vm.createContext(c);
   vm.runInContext(APP + ';this.pushHello = pushHello; this.pushIdGet = pushIdGet; this.loginPart = loginPart;', c);

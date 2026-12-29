@@ -1,20 +1,22 @@
 """A chart future's watchlist quote never stays behind its own trades (Dec 28 2026: NinjaTrader's trades of NQ came, its Q
 line for NQ did not, so Yahoo's quote filled in, 10 to 15 minutes old, beside a live NQ chart). The trades quote it then (Market.quote_from_trades); a quote that keeps up with them is left alone."""
 import asyncio
-import time
 
 import pytest
 
+from chartsrv import market as market_mod
 from chartsrv.feeds.ninjatrader import NinjaTraderFeed
 from test_review_fixes import build_market
 
 MIN = 60_000
+NOON = 1794938400000   # Tue Nov 17 2026 12:00 CT: the market is open whenever the tests run
 
 
 @pytest.fixture
 def nt(tmp_path, monkeypatch):
+    monkeypatch.setattr(market_mod, "now_ms", lambda: NOON)
     m, _ = build_market(tmp_path, monkeypatch)
-    feed, now = NinjaTraderFeed("127.0.0.1", 0, ""), int(time.time() * 1000)
+    feed, now = NinjaTraderFeed("127.0.0.1", 0, ""), NOON
     monkeypatch.setattr(m, "_settled", lambda *a: None)   # no settlement known: the change is from the quote's previous close
 
     def send(*lines):

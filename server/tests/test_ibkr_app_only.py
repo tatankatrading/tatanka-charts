@@ -29,7 +29,13 @@ CHARTS = "https://discord.com/api/webhooks/9876/chartPOSTS_xyz-1"
 CHARTS2 = "https://discord.com/api/webhooks/9877/chartROOM_xyz-2"
 ALERTS = "https://discord.com/api/webhooks/9878/alertS_xyz-3"
 ALERTS2 = "https://discord.com/api/webhooks/9879/scalpS_xyz-4"
+NOON = 1794938400000   # Tue Nov 17 2026 12:00 CT: the market is open whenever the tests run
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+@pytest.fixture(autouse=True)
+def _noon(monkeypatch):
+    monkeypatch.setattr(market_mod, "now_ms", lambda: NOON)
 
 
 class Push:

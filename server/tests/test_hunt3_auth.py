@@ -167,7 +167,7 @@ def test_the_turn_off_button_says_who_gets_in():
     out = run_app_js(app_js("function loginPart("), """
 Object.assign(ctx, {
   cnEl: (tag, props = {}, ...kids) => ({ tag, ...props, kids, append(...more) { kids.push(...more); } }),
-  onMenuPress() {}, deviceLabel: () => 'PC',
+  cnSecret: (props) => ({ tag: 'input', ...props }), onMenuPress() {}, deviceLabel: () => 'PC',
   api: () => new Promise(() => {}), ax: { date: { format: () => '' } },
 });
 vm.runInContext(/*APP*/ + ';this.loginPart = loginPart;', ctx);
